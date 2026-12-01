@@ -11,3 +11,11 @@ Accepted 2026-12-01. The checkpoint CSV reader hard-coded UTF-8 and comma-separa
 Use the Python standard library for this offline gate. A full spreadsheet library would add an installation dependency and broader workbook behavior. Read only the workbook parts needed for selected tabular data, with package and XML validation before interpreting cell values. Keep retail mapping and decimal reconciliation independent of both source formats. This limits the XLSX reader to the tabular features documented in [architecture](docs/architecture.md). C03 owns streaming upload and worker integration.
 
 The C02 verification command and observed results are recorded in [test results](docs/test-results.md).
+
+## ADR C01 — readiness checks the runtime authorization boundary
+
+Accepted 2026-12-01. The checkpoint's readiness query returned HTTP 200 under the migration owner because forced row-level security still applied to that role. The shared contract requires the API to run under a restricted role separate from table ownership. Startup and readiness now use the same check for role privileges, table ownership and active RLS. The regression case uses the configured owner and runtime logins against the same PostgreSQL 17 schema. This behavior requires no change to the baseline DDL or grants.
+
+## ADR C01 — verify schema replay and empty-database replay independently
+
+Accepted 2026-12-01. The original integration suite could replay the baseline in a disposable schema inside the populated development database. The C01 acceptance contract requires a separate empty database. Keep the existing authorization fixture and add an explicit empty-database replay using the existing roles and native client. The replay validates the database name and emptiness before creating its verification schema in the migration transaction. This keeps the development baseline and role privileges intact. The PostgreSQL catalog confirmed that the configured roles cannot create the required database, so provisioning remains a prerequisite for the separate replay.

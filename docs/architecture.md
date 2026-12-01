@@ -1,4 +1,14 @@
-# CommerceIQ ingestion architecture
+# CommerceIQ architecture
+
+## Implemented PostgreSQL foundation
+
+The FastAPI service owns registration, login, logout, CSRF issuance, current identity, tenant creation, membership management, and dataset metadata. Cookies contain opaque session tokens. PostgreSQL stores Argon2id password hashes and token digests. Mutations check the exact origin and CSRF token. Anonymous CSRF grants are short-lived and single-use. Login rotates the session and logout revokes it.
+
+A tenant transaction verifies active membership before binding the tenant for RLS. Owners manage memberships, owners and editors create and edit dataset metadata, and viewers can read. Foreign tenant resources return 404. Membership changes serialize per tenant to preserve the last active owner. Dataset edits compare the expected revision. Dataset creation and membership changes store idempotency receipts with their mutation and audit event in one transaction.
+
+`shared/core.sql` creates identity and operational tables. `schema.sql` adds CommerceIQ metadata tables with tenant-qualified foreign keys. `migrations/001_c01_runtime.sql` grants the C01 API's database permissions to the separate runtime role. API startup and readiness require a restricted runtime role, active dataset RLS, and the expected PostgreSQL version. The validation path and observed permissions are recorded in [C01 verification](../reports/verification/c01.md).
+
+Membership has one row per `(tenant_id, user_id)`. A dataset is one row keyed by its UUID and has a unique `(tenant_id, id)` pair for references from other tenant tables. Its creator references the tenant's membership pair. Its nullable publication pointer references a version by tenant, dataset and version ID, so the relationship requires both tenant and dataset ownership. PostgreSQL stores this transactional metadata. The planned analytical grain is one source row in immutable Parquet queried through DuckDB.
 
 ## Implemented offline path
 
@@ -31,4 +41,4 @@ flowchart LR
     node0 --> node1 --> node2 --> node3 --> node4
 ```
 
-The planned FastAPI upload streams bytes to private storage and persists metadata and jobs in PostgreSQL. The worker will build immutable Parquet facts for DuckDB. Publication, tenant membership, mapping revision persistence and review gates belong to the database-backed workflow. See the [product specification](../SPEC.md) and [roadmap](../ROADMAP.md).
+The planned FastAPI upload will stream bytes to private storage and persist metadata and jobs in PostgreSQL. The worker will build immutable Parquet facts for DuckDB. Mapping persistence, quality review and publication are pending. See the [product specification](../SPEC.md) and [roadmap](../ROADMAP.md).

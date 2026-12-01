@@ -1,0 +1,27 @@
+# Tested with Python 3.12.10 on native Windows.
+annotated-doc==0.0.7
+annotated-types==0.7.0
+anyio==4.16.0
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
+certifi==2026.11.20
+cffi==2.1.1
+click==8.5.1
+dnspython==2.9.2
+email-validator==2.4.0
+fastapi==0.165.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.20
+opentelemetry-api==1.45.3
+psycopg==3.3.9
+psycopg-binary==3.3.9
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+uvicorn==0.55.0

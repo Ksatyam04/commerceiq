@@ -1,5 +1,7 @@
-"""Foundation diagnostics; application commands fail until implemented."""
+"""Project-local application commands and foundation diagnostics."""
 import argparse
+import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -28,12 +30,50 @@ def doctor():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["doctor", "seed", "serve", "worker", "smoke", "test", "verify"])
+    parser.add_argument("command", choices=["doctor", "migrate", "seed", "serve", "worker", "smoke", "test", "verify"])
     args = parser.parse_args()
     if args.command == "doctor":
         return doctor()
+    if args.command in {"migrate", "serve", "test"}:
+        # The supervisor can use its system interpreter. App dependencies stay in the project.
+        venv = Path(__file__).resolve().parents[1] / ".venv"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if python.is_file() and Path(sys.prefix).resolve() != venv:
+            return subprocess.call([str(python), "-m", "scripts.project", args.command])
+        return run_backend(args.command)
     print(f"{args.command}: unavailable; application implementation is not yet present", file=sys.stderr)
     return 2
+
+
+def run_backend(command):
+    try:
+        import psycopg
+        if command == "test":
+            return subprocess.call([
+                sys.executable, "-m", "unittest", "discover", "-s", "backend/integration", "-v",
+            ])
+        if command == "migrate":
+            from backend.app.migrations import migrate
+            migrate()
+        else:
+            import uvicorn
+            from backend.app.db import Settings, connect, runtime_ready
+            from backend.app.main import create_app
+            settings = Settings.local()
+            with connect(settings.database_url) as conn:
+                if not runtime_ready(conn):
+                    raise ValueError("Serve requires the migrated database and its restricted runtime role.")
+            uvicorn.run(create_app(settings), host="127.0.0.1", port=settings.port, proxy_headers=False)
+    except ModuleNotFoundError:
+        print("Install the project dependencies from backend/requirements.lock first.", file=sys.stderr)
+        return 1
+    except (ValueError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (psycopg.Error, OSError, subprocess.TimeoutExpired):
+        print("The configured native PostgreSQL service or psql client is unavailable.", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

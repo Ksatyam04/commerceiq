@@ -1,0 +1,89 @@
+"""Application database connections and verified tenant transactions."""
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import psycopg
+from psycopg.rows import dict_row
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def local_settings() -> dict[str, str]:
+    path = ROOT / ".env.local"
+    values = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not key.lstrip().startswith("#"):
+                values[key.strip()] = value.strip().strip("\"'")
+    return {**values, **os.environ}
+
+
+def native_endpoint(url: str, *, allow_test_database: bool = False):
+    address = urlsplit(url)
+    test_database = allow_test_database and re.fullmatch(r"/commerceiq_c01_[a-z0-9_]{1,45}", address.path)
+    if (address.scheme not in {"postgresql", "postgres"} or address.hostname != "127.0.0.1"
+            or address.port != 5433 or (address.path != "/commerceiq_dev" and not test_database)
+            or not address.username or address.query or address.fragment):
+        raise ValueError("Configure the native CommerceIQ database at 127.0.0.1:5433.")
+    return address
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    origin: str
+    port: int
+
+    @classmethod
+    def local(cls):
+        values = local_settings()
+        url = values.get("DATABASE_URL", "")
+        native_endpoint(url)
+        port = int(values.get("API_PORT", "8102"))
+        origin = values.get("APP_ORIGIN", f"http://127.0.0.1:{port}")
+        address = urlsplit(origin)
+        if address.scheme == "http" and address.hostname == "127.0.0.1":
+            if origin == f"http://127.0.0.1:{address.port}":
+                return cls(url, origin, port)
+        if address.scheme == "https" and address.hostname and origin == f"https://{address.netloc}":
+            if not address.username:
+                return cls(url, origin, port)
+        raise ValueError("Configure an exact application origin. HTTP requires a loopback port.")
+
+
+def connect(database_url: str):
+    return psycopg.connect(database_url, connect_timeout=3, row_factory=dict_row,
+                           options="-c search_path=public,pg_catalog -c timezone=UTC -c statement_timeout=5000")
+
+
+def runtime_ready(conn) -> bool:
+    return conn.execute("""
+        SELECT coalesce(
+            current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
+            AND has_table_privilege(to_regclass('auth_sessions'), 'SELECT')
+            AND has_table_privilege(to_regclass('memberships'), 'SELECT')
+            AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')
+            AND row_security_active(to_regclass('commerce_datasets'))
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_roles
+                WHERE (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)
+                  AND pg_has_role(oid, 'MEMBER')
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class
+                WHERE relnamespace = to_regnamespace(current_schema())
+                  AND relkind IN ('r', 'p')
+                  AND pg_has_role(relowner, 'MEMBER')
+            ), false
+        ) AS ready
+    """).fetchone()["ready"]
+
+
+def bind_tenant(conn, tenant_id: UUID) -> None:
+    conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(tenant_id),))

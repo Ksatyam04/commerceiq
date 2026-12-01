@@ -1,0 +1,339 @@
+"""C01 integration checks against native PostgreSQL with the configured application login."""
+
+import json
+import os
+import secrets
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from threading import Barrier
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+from fastapi.testclient import TestClient
+from psycopg import Error, errors, sql
+
+from backend.app.auth import PREAUTH_COOKIE, SESSION_COOKIE, digest
+from backend.app.db import ROOT, Settings, bind_tenant, connect, native_endpoint
+from backend.app.main import create_app
+from backend.app.migrations import apply_baseline, baseline_record, matches_baseline, target
+
+ORIGIN = "http://127.0.0.1:8102"
+TENANTS = "/api/v1/tenants"
+AUTH = "/api/v1/auth"
+DATASET = {"name": "Synthetic season", "currency": "USD", "timezone_basis": "unknown", "timezone_name": None}
+
+
+class NativeFoundation(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.configuration = target()
+        cls.owner_url, cls.owner_role, cls.runtime_role, _ = cls.configuration
+        cls.settings = Settings(Settings.local().database_url, ORIGIN, 8102)
+        cls.schema = "c01_check_" + uuid4().hex
+        apply_baseline(cls.configuration, cls.schema)
+        cls.addClassCleanup(cls.drop_schema, cls.owner_url, cls.schema)
+
+    @staticmethod
+    def drop_schema(owner_url, schema):
+        with connect(owner_url) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+    @classmethod
+    def scoped_connection(cls, url):
+        conn = connect(url)
+        conn.execute("SELECT set_config('search_path', %s, false)", (cls.schema + ", pg_catalog",))
+        conn.commit()
+        return conn
+
+    @classmethod
+    def runtime_connection(cls):
+        return cls.scoped_connection(cls.settings.database_url)
+
+    def setUp(self):
+        self.app = create_app(self.settings, connect_db=self.runtime_connection)
+
+    def browser(self):
+        client = TestClient(self.app, base_url=ORIGIN)
+        self.addCleanup(client.close)
+        return client
+
+    def accepted(self, response, status):
+        self.assertEqual(response.status_code, status, response.json().get("code", "") if response.status_code >= 400 else "")
+        return response.json() if status != 204 else None
+
+    def denied(self, response, status, code):
+        self.assertEqual(response.status_code, status)
+        self.assertEqual(response.json()["code"], code)
+        self.assertEqual(response.headers["content-type"], "application/problem+json")
+        UUID(response.json()["trace_id"])
+
+    def csrf(self, client):
+        return self.accepted(client.get(AUTH + "/csrf"), 200)["csrf_token"]
+
+    def headers(self, client, key=None):
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": self.csrf(client)}
+        if key:
+            headers["Idempotency-Key"] = key
+        return headers
+
+    def account(self):
+        client = self.browser()
+        credentials = {"email": f"c01-{uuid4().hex}@example.com", "password": secrets.token_urlsafe(24)}
+        user = self.accepted(client.post(AUTH + "/register", headers=self.headers(client), json=credentials), 201)["user"]
+        return client, user, credentials
+
+    def tenant(self, client):
+        return self.accepted(client.post(TENANTS, headers=self.headers(client), json={"name": "Synthetic tenant"}), 201)["id"]
+
+    def add_member(self, client, tenant, user, role):
+        return self.accepted(client.post(f"{TENANTS}/{tenant}/memberships", headers=self.headers(client, uuid4().hex),
+                                         json={"email": user["email"].upper(), "role": role}), 201)
+
+    def dataset(self, client, tenant, key=None):
+        return self.accepted(client.post(f"{TENANTS}/{tenant}/datasets", headers=self.headers(client, key or uuid4().hex),
+                                         json=DATASET), 201)
+
+    def test_migration_receipt_and_clean_replay(self):
+        test_database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE")
+        if test_database is not None:
+            self.verify_empty_database_replay(test_database)
+
+        with connect(self.owner_url) as conn:
+            original = baseline_record(conn, "public")
+            self.assertTrue(matches_baseline(original))
+            version = conn.execute("SHOW server_version").fetchone()["server_version"]
+            self.assertTrue(version.startswith("17."))
+            self.assertTrue(matches_baseline(baseline_record(conn, self.schema)))
+            self.assertLess(original["applied_at"], baseline_record(conn, self.schema)["applied_at"])
+            self.assert_migrated_catalog(conn, self.schema)
+        with connect(self.settings.database_url) as conn:
+            privileges = conn.execute("""
+                SELECT row_security_active('public.commerce_datasets') AS rls,
+                       has_column_privilege('public.commerce_datasets', 'tenant_id', 'INSERT') AS dataset_write,
+                       has_column_privilege('public.commerce_datasets', 'current_version_id', 'UPDATE') AS publish
+            """).fetchone()
+            self.assertEqual(privileges, {"rls": True, "dataset_write": True, "publish": False})
+        client = self.browser()
+        self.assertEqual(self.accepted(client.get("/health/live"), 200), {"status": "ok"})
+        self.assertEqual(self.accepted(client.get("/health/ready"), 200), {"status": "ok"})
+        print(f"PostgreSQL {version}. Baseline receipt {original['applied_at'].isoformat()}. "
+              "Disposable schema replay created 26 application tables, 21 with forced RLS.")
+        if test_database is None:
+            print("Separate empty-database replay was not requested.")
+
+    def verify_empty_database_replay(self, database):
+        owner_url = urlsplit(self.owner_url)._replace(path="/" + database).geturl()
+        runtime_url = urlsplit(self.settings.database_url)._replace(path="/" + database).geturl()
+        try:
+            address = native_endpoint(owner_url, allow_test_database=True)
+        except ValueError:
+            raise self.failureException(
+                "COMMERCEIQ_C01_TEST_DATABASE must name a separate commerceiq_c01_* database."
+            ) from None
+        self.assertNotEqual(address.path, "/commerceiq_dev",
+                            "COMMERCEIQ_C01_TEST_DATABASE must name a separate commerceiq_c01_* database.")
+        try:
+            with connect(owner_url) as conn:
+                self.assertEqual(conn.execute("SELECT current_database() AS db").fetchone()["db"], database)
+            with connect(runtime_url):
+                pass
+        except Error:
+            raise self.failureException(
+                "The configured C01 test database is unavailable to one or both existing roles."
+            ) from None
+
+        schema = "c01_check_" + uuid4().hex
+        configuration = (owner_url, *self.configuration[1:])
+        apply_baseline(configuration, schema, require_empty_database=True)
+        self.addCleanup(self.drop_schema, owner_url, schema)
+        with connect(owner_url) as conn:
+            self.assertTrue(matches_baseline(baseline_record(conn, schema)))
+            self.assert_migrated_catalog(conn, schema)
+        print("Separate empty PostgreSQL 17 database replay applied shared/core.sql, schema.sql and "
+              "migrations/001_c01_runtime.sql. Verified 26 application tables, 21 with forced RLS.")
+
+    def assert_migrated_catalog(self, conn, schema):
+        catalog = conn.execute("""
+            SELECT count(*) AS tables, count(*) FILTER (WHERE c.relforcerowsecurity) AS forced_rls,
+                   count(*) FILTER (WHERE pg_get_userbyid(c.relowner) = current_user) AS migration_owned
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = %s AND c.relkind = 'r'
+            AND c.relname <> 'portfolio_schema_migrations'
+        """, (schema,)).fetchone()
+        self.assertEqual(catalog, {"tables": 26, "forced_rls": 21, "migration_owned": 26})
+
+    def test_readiness_rejects_the_migration_owner(self):
+        owner_app = create_app(self.settings, connect_db=partial(self.scoped_connection, self.owner_url))
+        with TestClient(owner_app, base_url=ORIGIN) as client:
+            self.assertEqual(client.get("/health/live").status_code, 200)
+            self.assertEqual(client.get("/health/ready").status_code, 503)
+
+    def test_openapi_matches_shared_identity_operations(self):
+        common = json.loads((ROOT / "shared/COMMON_API.yaml").read_text(encoding="utf-8"))
+        actual = self.accepted(self.browser().get("/openapi.json"), 200)
+        parameters = common["components"]["parameters"]
+        for path, operations in common["paths"].items():
+            if path not in ("/api/v1/me", TENANTS) and not path.startswith(AUTH + "/") and "/memberships" not in path:
+                continue
+            for verb, expected in operations.items():
+                if verb == "parameters":
+                    continue
+                with self.subTest(path=path, verb=verb):
+                    operation = actual["paths"][path][verb]
+                    self.assertEqual(operation["operationId"], expected["operationId"])
+                    self.assertEqual(operation.get("x-roles"), expected.get("x-roles"))
+                    self.assertTrue(set(expected["responses"]).issubset(operation["responses"]))
+                    declared = {(p["name"], p["in"]): p for p in operation.get("parameters", [])}
+                    for item in expected.get("parameters", []):
+                        parameter = parameters[item["$ref"].rsplit("/", 1)[1]]
+                        self.assertEqual(declared[parameter["name"], parameter["in"]]["required"], parameter["required"])
+
+    def test_browser_csrf_session_rotation_expiry_and_revocation(self):
+        client = self.browser()
+        anonymous = self.browser()
+        credentials = {"email": f"c01-{uuid4().hex}@example.com", "password": secrets.token_urlsafe(24)}
+        self.denied(client.get(AUTH + "/csrf", headers={"Origin": ORIGIN.replace("8102", "9999")}), 403, "CSRF_INVALID")
+        self.denied(client.get(AUTH + "/csrf", headers={"Sec-Fetch-Site": "same-site"}), 403, "CSRF_INVALID")
+        csrf_response = client.get(AUTH + "/csrf", headers={"Sec-Fetch-Site": "same-origin"})
+        preauth = self.accepted(csrf_response, 200)["csrf_token"]
+        self.assertIn("HttpOnly", csrf_response.headers["set-cookie"])
+        self.denied(client.post(AUTH + "/register", json=credentials), 403, "CSRF_INVALID")
+        headers = {"Origin": ORIGIN, "X-CSRF-Token": preauth}
+        self.denied(anonymous.post(AUTH + "/register", headers=headers, json=credentials), 403, "CSRF_INVALID")
+        anonymous.cookies.set(PREAUTH_COOKIE, client.cookies.get(PREAUTH_COOKIE))
+        registration = client.post(AUTH + "/register", headers=headers, json=credentials)
+        user = self.accepted(registration, 201)["user"]
+        cookie_header = next(entry for entry in registration.headers.get_list("set-cookie") if entry.startswith(SESSION_COOKIE))
+        self.assertIn("HttpOnly", cookie_header)
+        self.assertIn("SameSite=lax", cookie_header)
+        self.denied(anonymous.post(AUTH + "/login", headers=headers, json=credentials), 403, "CSRF_INVALID")
+
+        old_session = client.cookies.get(SESSION_COOKIE)
+        old_headers = self.headers(client)
+        self.assertFalse(preauth == old_headers["X-CSRF-Token"])
+        with self.scoped_connection(self.owner_url) as conn:
+            stored = conn.execute("""
+                SELECT s.csrf_hash, u.password_hash FROM auth_sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = %s
+            """, (digest(old_session),)).fetchone()
+            self.assertTrue(stored["password_hash"].startswith("$argon2id$"))
+            self.assertTrue(stored["csrf_hash"] == digest(old_headers["X-CSRF-Token"]))
+
+        bad_origin = {**old_headers, "Origin": ORIGIN.replace("8102", "9999")}
+        self.denied(client.post(TENANTS, headers=bad_origin, json={"name": "Synthetic"}), 403, "CSRF_INVALID")
+        self.denied(client.post(TENANTS, headers={"Origin": ORIGIN}, json={"name": "Synthetic"}), 403, "CSRF_INVALID")
+        self.accepted(client.post(AUTH + "/login", headers=old_headers, json=credentials), 200)
+        self.assertFalse(old_session == client.cookies.get(SESSION_COOKIE))
+        anonymous.cookies.set(SESSION_COOKIE, old_session)
+        self.denied(anonymous.get("/api/v1/me"), 401, "AUTH_REQUIRED")
+        self.denied(client.post(TENANTS, headers=old_headers, json={"name": "Synthetic"}), 403, "CSRF_INVALID")
+        self.assertEqual(self.accepted(client.get("/api/v1/me"), 200)["user"]["id"], user["id"])
+        session = client.cookies.get(SESSION_COOKIE)
+        self.accepted(client.post(AUTH + "/logout", headers=self.headers(client)), 204)
+        anonymous.cookies.set(SESSION_COOKIE, session)
+        self.denied(anonymous.get("/api/v1/me"), 401, "AUTH_REQUIRED")
+
+        self.accepted(client.post(AUTH + "/login", headers=self.headers(client), json=credentials), 200)
+        with self.scoped_connection(self.owner_url) as conn:
+            conn.execute("UPDATE auth_sessions SET expires_at = now() - interval '1 second' WHERE token_hash = %s",
+                         (digest(client.cookies.get(SESSION_COOKIE)),))
+        self.denied(client.get("/api/v1/me"), 401, "AUTH_REQUIRED")
+
+    def test_two_tenants_roles_foreign_ids_rls_and_fk(self):
+        owner, owner_user, _ = self.account()
+        outsider, foreign_user, _ = self.account()
+        editor, editor_user, _ = self.account()
+        viewer, viewer_user, _ = self.account()
+        tenant_a = self.tenant(owner)
+        tenant_b = self.tenant(outsider)
+        self.add_member(owner, tenant_a, editor_user, "editor")
+        self.add_member(owner, tenant_a, viewer_user, "viewer")
+        path_a, path_b = f"{TENANTS}/{tenant_a}", f"{TENANTS}/{tenant_b}"
+        self.assertEqual(self.accepted(viewer.get("/api/v1/me"), 200)["memberships"][0]["role"], "viewer")
+        self.assertEqual(self.accepted(owner.get("/api/v1/me"), 200)["memberships"][0]["role"], "owner")
+        self.assertEqual(self.accepted(editor.get("/api/v1/me"), 200)["memberships"][0]["role"], "editor")
+        key = uuid4().hex
+        dataset_a = self.dataset(editor, tenant_a, key)
+        self.assertEqual(self.dataset(editor, tenant_a, key)["id"], dataset_a["id"])
+        self.denied(editor.post(path_a + "/datasets", headers=self.headers(editor, key),
+                                json={**DATASET, "name": "Different"}), 409, "IDEMPOTENCY_CONFLICT")
+        dataset_b = self.dataset(outsider, tenant_b)
+        detail_a, detail_b = "/datasets/" + dataset_a["id"], "/datasets/" + dataset_b["id"]
+        self.accepted(viewer.get(path_a + detail_a), 200)
+        self.denied(viewer.post(path_a + "/datasets", headers=self.headers(viewer, uuid4().hex), json=DATASET),
+                    403, "ROLE_FORBIDDEN")
+        self.denied(editor.post(path_a + "/memberships", headers=self.headers(editor, uuid4().hex),
+                                json={"email": foreign_user["email"], "role": "viewer"}), 403, "ROLE_FORBIDDEN")
+        self.denied(owner.get(path_b + detail_b), 404, "NOT_FOUND")
+        self.denied(owner.get(path_a + detail_b), 404, "NOT_FOUND")
+        self.denied(owner.patch(path_a + detail_b, headers=self.headers(owner),
+                                json={"expected_revision": 0, "archived": True}), 404, "NOT_FOUND")
+        self.denied(owner.patch(path_a + "/memberships/" + foreign_user["id"], headers=self.headers(owner, uuid4().hex),
+                                json={"role": "viewer", "active": False}), 404, "NOT_FOUND")
+        self.assertEqual([r["id"] for r in self.accepted(editor.get(path_a + "/datasets"), 200)["items"]], [dataset_a["id"]])
+        changed = self.accepted(editor.patch(path_a + detail_a, headers=self.headers(editor),
+                                            json={"expected_revision": 0, "name": "Revised"}), 200)
+        self.assertEqual(changed["revision"], 1)
+        self.denied(owner.patch(path_a + detail_a, headers=self.headers(owner), json={"expected_revision": 0, "archived": True}),
+                    409, "REVISION_CONFLICT")
+        self.accepted(owner.patch(path_a + "/memberships/" + viewer_user["id"], headers=self.headers(owner, uuid4().hex),
+                                  json={"role": "viewer", "active": False}), 200)
+        self.denied(viewer.get(path_a + detail_a), 404, "NOT_FOUND")
+        self.assertEqual(self.accepted(viewer.get("/api/v1/me"), 200)["memberships"], [])
+        self.denied(owner.patch(path_a + "/memberships/" + owner_user["id"], headers=self.headers(owner, uuid4().hex),
+                                json={"role": "viewer", "active": False}), 409, "LAST_OWNER")
+
+        with self.runtime_connection() as conn:
+            role = conn.execute("""
+                SELECT current_user AS name, rolsuper, rolbypassrls, row_security_active('commerce_datasets') AS rls,
+                       pg_has_role(current_user, %s, 'MEMBER') AS can_assume_owner
+                FROM pg_roles WHERE rolname = current_user
+            """, (self.owner_role,)).fetchone()
+            self.assertEqual(role, {"name": self.runtime_role, "rolsuper": False, "rolbypassrls": False,
+                                    "rls": True, "can_assume_owner": False})
+            self.assertEqual(conn.execute("SELECT id FROM commerce_datasets").fetchall(), [])
+            bind_tenant(conn, UUID(tenant_a))
+            self.assertEqual(conn.execute("SELECT id FROM commerce_datasets").fetchall(), [{"id": UUID(dataset_a["id"])}])
+            conn.commit()
+            self.assertEqual(conn.execute("SELECT id FROM commerce_datasets").fetchall(), [])
+            bind_tenant(conn, UUID(tenant_b))
+            self.assertEqual(conn.execute("SELECT id FROM commerce_datasets").fetchall(), [{"id": UUID(dataset_b["id"])}])
+            self.assertEqual(conn.execute("UPDATE commerce_datasets SET archived = true WHERE id = %s",
+                                          (dataset_a["id"],)).rowcount, 0)
+            insert = """
+                INSERT INTO commerce_datasets (tenant_id, name, currency, timezone_basis, created_by)
+                VALUES (%s, 'Synthetic denied insert', 'USD', 'unknown', %s)
+            """
+            with self.assertRaises(errors.InsufficientPrivilege), conn.transaction():
+                conn.execute(insert, (tenant_a, owner_user["id"]))
+            with self.assertRaises(errors.ForeignKeyViolation), conn.transaction():
+                conn.execute(insert, (tenant_b, owner_user["id"]))
+            with self.assertRaises(errors.InsufficientPrivilege), conn.transaction():
+                conn.execute("DELETE FROM commerce_datasets")
+
+    def test_concurrent_owner_removal_keeps_one_active_owner(self):
+        owner, user, _ = self.account()
+        second, second_user, _ = self.account()
+        tenant = self.tenant(owner)
+        self.add_member(owner, tenant, second_user, "owner")
+        path = f"{TENANTS}/{tenant}/memberships"
+        barrier = Barrier(2, timeout=5)
+
+        def deactivate(client, member_id):
+            headers = self.headers(client, uuid4().hex)
+            barrier.wait()
+            return client.patch(f"{path}/{member_id}", headers=headers, json={"role": "owner", "active": False})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(deactivate, owner, user["id"])
+            other = pool.submit(deactivate, second, second_user["id"])
+            responses = [first.result(timeout=10), other.result(timeout=10)]
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+        self.denied(next(r for r in responses if r.status_code == 409), 409, "LAST_OWNER")
+        with self.runtime_connection() as conn:
+            owners = conn.execute("""
+                SELECT count(*) AS active_owners FROM memberships
+                WHERE tenant_id = %s AND active AND role = 'owner'
+            """, (tenant,)).fetchone()
+        self.assertEqual(owners["active_owners"], 1)
