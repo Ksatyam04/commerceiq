@@ -70,7 +70,7 @@ Use hand-calculated fixtures for missing identities, cancellations, contradictor
 
 The MVP ships uploads, mapping, quality review, immutable replacement versions, safe publication/rollback, eight KPIs, cohorts, baseline forecast evaluation, scenario/task CRUD, live jobs, audit and reproducible Windows startup. Short customer datasets may honestly return forecast-ineligible, but release verification must exercise eligible generated data as well. Advanced acceptance adds explicit append/correction rules, a learned lag model, recommendation evaluation, quality-policy sensitivity and measured SQL optimization. Do not delay the working vertical flow for these extensions. Product completion and the owner's independent understanding are recorded separately in `ACCEPTANCE.md` and `LEARNING.md`.
 
-Use PostgreSQL 17 at port 5432 with a separate `commerceiq_dev` database, FastAPI at 8102 and the web app at 5102. Apply `shared/core.sql` before this folder's domain-only `schema.sql`. Keep `.env.local` ignored. Planned CLI interface: `python -m scripts.project seed|smoke|test|verify|worker|serve`; the implementation must make each command real before recording success. Frontend verification includes `npm test` and `npm run build`.
+Use PostgreSQL 17 at port 5433 with a separate `commerceiq_dev` database, FastAPI at 8102 and the web app at 5102. Apply `shared/core.sql` before this folder's domain-only `schema.sql`. Keep `.env.local` ignored. Planned CLI interface: `python -m scripts.project seed|smoke|test|verify|worker|serve`; the implementation must make each command real before recording success. Frontend verification includes `npm test` and `npm run build`.
 
 ## 8. Primary references and limits
 

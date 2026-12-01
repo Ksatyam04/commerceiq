@@ -22,7 +22,7 @@ def doctor():
         if result.returncode:
             missing.append(label)
     print("PostgreSQL server, database and runtime role: not verified")
-    print("Ports: API 8102, frontend 5102, PostgreSQL 5432 (loopback)")
+    print("Ports: API 8102, frontend 5102, PostgreSQL 5433 (loopback)")
     return 1 if missing else 0
 
 
