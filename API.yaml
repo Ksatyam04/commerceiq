@@ -1,0 +1,3452 @@
+openapi: 3.1.0
+info:
+  title: CommerceIQ domain API
+  version: 1.0.0
+  description: Proposed implementation contract, not a running service. Shared authentication routes /api/v1/auth/register,
+    login, logout, csrf and /api/v1/me are defined by the root core API. Cookie session and CSRF are mandatory.
+    All domain IDs and artifacts are re-authorized against active tenant membership. Unknown foreign resources return
+    a non-revealing 404. GET operations require no CSRF but never mutate business state. All mutations require X-CSRF-Token;
+    submissions also require Idempotency-Key. Idempotency scope is tenant, actor, operation and key; same normalized
+    input returns its stored receipt, different input returns 409. No paid services. Use shared idempotency_records
+    for atomic receipts. Use 127.0.0.1 consistently; development UI proxies /api to the product API.
+servers:
+- url: http://127.0.0.1:8102
+paths:
+  /api/v1/tenants/{tenant_id}/datasets:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: listDatasets
+      summary: List tenant datasets
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List tenant datasets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DatasetPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - &id002
+        name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/UUID'
+      - &id003
+        name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+    post:
+      operationId: createDataset
+      summary: Create dataset
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: &id001
+      - owner
+      - editor
+      responses:
+        '201':
+          description: Create dataset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetCreate'
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: dataset_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getDataset
+      summary: Read dataset and current publication
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read dataset and current publication
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        default:
+          $ref: '#/components/responses/Problem'
+    patch:
+      operationId: patchDataset
+      summary: Rename or archive dataset
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '200':
+          description: Rename or archive dataset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dataset'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DatasetPatch'
+      description: Currency and timezone semantics are immutable after creation; create a new dataset to reinterpret
+        them. expected_revision prevents lost updates.
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/uploads:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: dataset_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: uploadFile
+      summary: Upload and queue real profiling
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '202':
+          description: Upload and queue real profiling
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      description: CSV or XLSX only. Stream and hash bytes; enforce 100 MiB compressed and decompression limits.
+        Replayed key+identical content returns the existing upload/job. Different content with the same key returns
+        409. Stored paths are never supplied by the caller.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+                encoding:
+                  type: string
+                  enum:
+                  - utf-8
+                  - utf-8-sig
+                  - cp1252
+              required:
+              - file
+              - encoding
+  /api/v1/tenants/{tenant_id}/uploads/{upload_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: upload_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getUpload
+      summary: Read profiling result
+      tags:
+      - uploads
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read profiling result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Upload'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/uploads/{upload_id}/mappings:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: upload_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: createMapping
+      summary: Create immutable mapping revision
+      tags:
+      - uploads
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '201':
+          description: Create immutable mapping revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mapping'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MappingCreate'
+  /api/v1/tenants/{tenant_id}/mappings/{mapping_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: mapping_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getMapping
+      summary: Read mapping revision
+      tags:
+      - mappings
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read mapping revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mapping'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/mappings/{mapping_id}/preview:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: mapping_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: previewMapping
+      summary: Preview at most twenty normalized rows
+      tags:
+      - mappings
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '200':
+          description: Preview at most twenty normalized rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Preview'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      description: Bounded read computation; no mutation of mapping or publication. CSRF still required for POST.
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/versions:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: dataset_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: buildVersion
+      summary: Queue candidate version build
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '202':
+          description: Queue candidate version build
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionCreate'
+    get:
+      operationId: listVersions
+      summary: List immutable/version-build history
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List immutable/version-build history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id002
+      - *id003
+  /api/v1/tenants/{tenant_id}/versions/{version_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getVersion
+      summary: Read version and reconciliation
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read version and reconciliation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Version'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/findings:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: listFindings
+      summary: Read quality findings
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read quality findings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindingPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id002
+      - *id003
+      - name: severity
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - error
+          - warning
+          - info
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/reviews:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: acknowledgeWarning
+      summary: Acknowledge a warning with reason
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '201':
+          description: Acknowledge a warning with reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewCreate'
+      description: Only warnings can be acknowledged. Error findings and reconciliation invariants cannot be overridden.
+        Acknowledgments are audited; candidate readiness is recalculated.
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/publications:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: dataset_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: listPublications
+      summary: Read publication and rollback history
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read publication and rollback history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicationPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id002
+      - *id003
+    post:
+      operationId: publishVersion
+      summary: Publish or roll back to a ready version
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles:
+      - owner
+      responses:
+        '201':
+          description: Publish or roll back to a ready version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publication'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublicationCreate'
+      description: One transaction checks ready artifacts, reviews, expected_revision and ownership, inserts history,
+        updates pointer/revision and records audit. An older ready version is a rollback, not a history edit. Conflict
+        returns 409.
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/analytics:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getAnalytics
+      summary: Query reconciled versioned measures
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Query reconciled versioned measures
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Analytics'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - &id004
+        name: date_from
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Date'
+      - &id005
+        name: date_to
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/Date'
+      - &id006
+        name: product_id
+        in: query
+        required: false
+        schema:
+          type: string
+      - &id007
+        name: country
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: group_by
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - none
+          - day
+          - product
+          - country
+      - name: bucket_limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 100
+      description: Server-authored allowlisted SQL only; bounded resource/time limits. Read a ready version. Every
+        metric echoes the same version and filters. This endpoint does not accept raw SQL.
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/cohorts:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getCohorts
+      summary: Read first-observed customer cohorts
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read first-observed customer cohorts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cohorts'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: cohort_from
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Date'
+      - name: cohort_to
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Date'
+      - name: max_months
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 36
+          default: 12
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/rows:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getRows
+      summary: Inspect lineage and normalized rows
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Inspect lineage and normalized rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RowPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id004
+      - *id005
+      - *id006
+      - *id007
+      - name: bucket
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - sale
+          - return
+          - excluded
+          - unparseable
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      - name: rule_code
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 80
+      description: Source-row cursor is version/filter-bound. Date bounds are optional. When a date bound is supplied,
+        rows with unparseable dates are excluded; omit date bounds to inspect that bucket. rule_code filters a specific
+        quality finding. No arbitrary SQL or filesystem offsets.
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/exports:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: createExport
+      summary: Queue authorized CSV export
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '202':
+          description: Queue authorized CSV export
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportCreate'
+  /api/v1/tenants/{tenant_id}/exports/{job_id}/download:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: job_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: downloadExport
+      summary: Download completed tenant-owned export
+      tags:
+      - exports
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Download completed tenant-owned export
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/Problem'
+      description: Recheck membership and job/file ownership, completion and retention. Escape spreadsheet formula
+        prefixes. Never redirect to a caller-controlled path. Expired artifacts return 410.
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/holdouts:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: freezeHoldout
+      summary: Freeze final evaluation protocol
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles:
+      - owner
+      responses:
+        '201':
+          description: Freeze final evaluation protocol
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Holdout'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldoutCreate'
+      description: Record selected development protocol before final evaluation. This reserves a final horizon; it
+        does not claim the analyst never saw historical data elsewhere. Resolve source aliases and canonical target
+        groups across uploads/mappings/versions. Freezing a new registry ID does not clear prior exposure. Validate
+        the stored selection manifest rather than trusting client novelty claims.
+  /api/v1/tenants/{tenant_id}/holdouts/{holdout_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: holdout_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getHoldout
+      summary: Read frozen protocol and consumption state
+      tags:
+      - holdouts
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read frozen protocol and consumption state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Holdout'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/experiments:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: createExperiment
+      summary: Queue forecast or recommendation experiment
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles:
+      - owner
+      - editor
+      responses:
+        '202':
+          description: Queue forecast or recommendation experiment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExperimentCreate'
+      description: A final run requires owner role and an unconsumed holdout of this version/kind. Reserve consumption
+        atomically before exposing results. Recommendation and learned candidates return feature_not_enabled until
+        advanced scope ships. Forecast mode=forecast is an exploratory projection with no actual future labels or
+        scored accuracy. Final submission requires an external-exposure declaration and an immutable evaluation bundle.
+        Serialize stable group keys, check commerce_evaluation_exposures across all versions, and atomically create
+        the job plus every final reservation. Prior development/inspection/final exposure or known/uncertain external
+        selection exposure returns 409; the caller may explicitly request exploratory scope or a genuinely fresh frozen
+        subset. Predeclared baselines share the same bundle; only the same job/bundle may resume.
+    get:
+      operationId: listExperiments
+      summary: List experiments for a version
+      tags:
+      - versions
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List experiments for a version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExperimentPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/UUID'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+  /api/v1/tenants/{tenant_id}/experiments/{experiment_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: experiment_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getExperiment
+      summary: Read experiment eligibility and actual results
+      tags:
+      - experiments
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read experiment eligibility and actual results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Experiment'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/experiments/{experiment_id}/predictions:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: experiment_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getPredictions
+      summary: Read preserved predictions or ranking rows
+      tags:
+      - experiments
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read preserved predictions or ranking rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictionPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+  /api/v1/tenants/{tenant_id}/datasets/{dataset_id}/scenarios:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: dataset_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: createScenario
+      summary: Save evidence and assumption-based scenario
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '201':
+          description: Save evidence and assumption-based scenario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scenario'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScenarioCreate'
+      description: Experiment, version and dataset must agree. A numeric adjustment requires a ready forecast experiment
+        with config.mode=forecast; it is arithmetic, not causal uplift. Backtest experiments may be linked as evidence
+        only when adjustment_pct is null.
+    get:
+      operationId: listScenarios
+      summary: List scenarios
+      tags:
+      - datasets
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List scenarios
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id002
+      - *id003
+  /api/v1/tenants/{tenant_id}/scenarios/{scenario_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: scenario_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getScenario
+      summary: Read scenario
+      tags:
+      - scenarios
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read scenario
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scenario'
+        default:
+          $ref: '#/components/responses/Problem'
+    patch:
+      operationId: patchScenario
+      summary: Revise scenario with optimistic concurrency
+      tags:
+      - scenarios
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '200':
+          description: Revise scenario with optimistic concurrency
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Scenario'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScenarioPatch'
+  /api/v1/tenants/{tenant_id}/scenarios/{scenario_id}/tasks:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: scenario_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: createTask
+      summary: Create assigned decision task
+      tags:
+      - scenarios
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '201':
+          description: Create assigned decision task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreate'
+    get:
+      operationId: listTasks
+      summary: List scenario tasks
+      tags:
+      - scenarios
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List scenario tasks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - *id002
+      - *id003
+  /api/v1/tenants/{tenant_id}/tasks/{task_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: task_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    patch:
+      operationId: patchTask
+      summary: Update task and record outcome
+      tags:
+      - tasks
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '200':
+          description: Update task and record outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskPatch'
+      description: Assignee must be an active member of this tenant. Done requires an outcome of at least five nonblank
+        characters. Use expected_revision; a conflict cannot silently overwrite another user.
+  /api/v1/tenants/{tenant_id}/jobs/{job_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: job_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getJob
+      summary: Read authoritative current job state
+      tags:
+      - jobs
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read authoritative current job state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        default:
+          $ref: '#/components/responses/Problem'
+  /api/v1/tenants/{tenant_id}/jobs/{job_id}/cancel:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: job_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: cancelJob
+      summary: Request cancellation at a safe checkpoint
+      tags:
+      - jobs
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '200':
+          description: Request cancellation at a safe checkpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      description: Owner or requesting editor only. Cancellation never rolls back an already published version.
+        Terminal jobs return their current state.
+  /api/v1/tenants/{tenant_id}/jobs/{job_id}/retry:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: job_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    post:
+      operationId: retryJob
+      summary: Create a retry job with immutable inputs
+      tags:
+      - jobs
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-roles: *id001
+      responses:
+        '202':
+          description: Create a retry job with immutable inputs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - $ref: '#/components/parameters/CSRF'
+      - $ref: '#/components/parameters/Idempotency'
+      description: Owner or requesting editor; only failed/cancelled/dead-letter jobs with safe retry semantics.
+        The domain service creates a replacement candidate/experiment when result identity is immutable. A final
+        experiment retries the existing logical attempt under its held reservation, never creates a second final
+        claim.
+  /api/v1/tenants/{tenant_id}/events:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: streamTenantEvents
+      summary: Stream tenant-filtered job and publication events
+      tags:
+      - events
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Stream tenant-filtered job and publication events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: Last-Event-ID
+        in: header
+        required: false
+        schema:
+          type: string
+          pattern: ^[0-9]+$
+      description: SSE event id is the shared monotonically increasing event ID, not a UUID. Verify session and
+        active membership at connect and on periodic revalidation. Events contain topic, resource_id, stage, counts
+        and timestamp, never raw records. Reconnect with Last-Event-ID; expired replay emits resync_required, then
+        client reloads relevant GET resources. Poll GET jobs as fallback.
+  /api/v1/tenants/{tenant_id}/audit:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: listAudit
+      summary: Read tenant-filtered activity
+      tags:
+      - audit
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read tenant-filtered activity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        default:
+          $ref: '#/components/responses/Problem'
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+  /api/v1/tenants/{tenant_id}/scenarios/{scenario_id}/projection:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    - name: scenario_id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UUID'
+    get:
+      operationId: getScenarioProjection
+      summary: Read exact assumption-based forecast comparison
+      description: Requires a ready forecast experiment with mode=forecast and an adjustment_pct. Compute baseline
+        × (1 + adjustment_pct / 100) using decimal conversion of stored prediction output; do not retrain or modify
+        the snapshot. Observation-only scenarios return projection_not_available. Results are arithmetic assumptions,
+        not estimated causal effects.
+      tags:
+      - scenarios
+      security:
+      - sessionCookie: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      responses:
+        '200':
+          description: Versioned scenario projection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioProjection'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: commerceiq_session
+      description: HttpOnly shared session cookie; SameSite and Secure settings follow the root environment contract.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+  parameters:
+    CSRF:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 512
+    Idempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  responses:
+    Problem:
+      description: Structured request error with code, trace_id, detail and optional field errors. Do not expose private
+        data.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    ExposureDeclaration:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - notes
+      properties:
+        status:
+          type: string
+          enum:
+          - none_declared
+          - known
+          - uncertain
+          description: Authenticated actor declaration about external use/viewing of evaluation labels or outcomes for
+            selection. This is not technically verified.
+        notes:
+          type: string
+          maxLength: 2000
+          description: Explain known exposure, uncertainty and reviewer/selector overlap; an empty note is permitted
+            only when none is declared.
+    UUID:
+      type: string
+      format: uuid
+    Decimal:
+      type: string
+      pattern: ^-?[0-9]+(?:\.[0-9]+)?$
+      description: Exact decimal string. Null is used for undefined ratios, never NaN or infinity.
+    Date:
+      type: string
+      format: date
+    Problem:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+        code:
+          type: string
+        trace_id:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+            required:
+            - field
+            - message
+      required:
+      - type
+      - title
+      - status
+      - detail
+      - code
+      - trace_id
+    DatasetCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+        timezone_basis:
+          type: string
+          enum:
+          - declared
+          - unknown
+        timezone_name:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+      required:
+      - name
+      - currency
+      - timezone_basis
+      - timezone_name
+    Dataset:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+        currency:
+          type: string
+        timezone_basis:
+          type: string
+          enum:
+          - declared
+          - unknown
+        timezone_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+        current_version_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        revision:
+          type: integer
+          minimum: 0
+        archived:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - currency
+      - timezone_basis
+      - timezone_name
+      - current_version_id
+      - revision
+      - archived
+      - created_at
+    DatasetPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        archived:
+          type: boolean
+      required:
+      - expected_revision
+    JobAccepted:
+      type: object
+      additionalProperties: false
+      properties:
+        job_id:
+          $ref: '#/components/schemas/UUID'
+        resource_id:
+          $ref: '#/components/schemas/UUID'
+        replayed:
+          type: boolean
+      required:
+      - job_id
+      - resource_id
+      - replayed
+    ColumnProfile:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        inferred_type:
+          type: string
+          enum:
+          - string
+          - number
+          - datetime
+          - mixed
+          - empty
+        missing_count_sample:
+          type: integer
+          minimum: 0
+        examples:
+          type: array
+          items:
+            anyOf:
+            - type: string
+              maxLength: 500
+            - type: 'null'
+          maxItems: 5
+      required:
+      - name
+      - inferred_type
+      - missing_count_sample
+      - examples
+    SheetProfile:
+      type: object
+      additionalProperties: false
+      properties:
+        sheet_name:
+          type: string
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/ColumnProfile'
+        sampled_rows:
+          type: integer
+          minimum: 0
+        estimated_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+      required:
+      - sheet_name
+      - columns
+      - sampled_rows
+      - estimated_rows
+    Upload:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        dataset_id:
+          $ref: '#/components/schemas/UUID'
+        original_name:
+          type: string
+        status:
+          type: string
+          enum:
+          - profiling
+          - profiled
+          - failed
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        size_bytes:
+          type: integer
+          minimum: 0
+        job_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        sheets:
+          type: array
+          items:
+            $ref: '#/components/schemas/SheetProfile'
+        warnings:
+          type: array
+          items:
+            type: string
+      required:
+      - id
+      - dataset_id
+      - original_name
+      - status
+      - sha256
+      - size_bytes
+      - job_id
+      - sheets
+      - warnings
+    FieldMap:
+      type: object
+      additionalProperties: false
+      properties:
+        invoice_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        product_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        event_local:
+          type: string
+          minLength: 1
+          maxLength: 200
+        quantity:
+          type: string
+          minLength: 1
+          maxLength: 200
+        unit_price:
+          type: string
+          minLength: 1
+          maxLength: 200
+        customer_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        country:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          minLength: 1
+          maxLength: 200
+        external_line_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        transaction_type:
+          type: string
+          minLength: 1
+          maxLength: 200
+        currency:
+          type: string
+          minLength: 1
+          maxLength: 200
+      required:
+      - invoice_id
+      - product_id
+      - event_local
+      - quantity
+      - unit_price
+    ParseOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        date_format:
+          type: string
+          enum:
+          - ISO8601
+          - DD/MM/YYYY HH:mm
+          - MM/DD/YYYY HH:mm
+          - DD/MM/YYYY
+          - MM/DD/YYYY
+        decimal_separator:
+          type: string
+          enum:
+          - .
+          - ','
+        thousands_separator:
+          anyOf:
+          - type: string
+            enum:
+            - .
+            - ','
+            - ' '
+          - type: 'null'
+        encoding:
+          type: string
+          enum:
+          - utf-8
+          - utf-8-sig
+          - cp1252
+        delimiter:
+          type: string
+          enum:
+          - ','
+          - ;
+          - "\t"
+          - '|'
+        header_row:
+          type: integer
+          minimum: 1
+          maximum: 100
+      required:
+      - date_format
+      - decimal_separator
+      - thousands_separator
+      - encoding
+      - delimiter
+      - header_row
+    SemanticRules:
+      type: object
+      additionalProperties: false
+      properties:
+        cancellation_prefixes:
+          type: array
+          items:
+            type: string
+            maxLength: 20
+          maxItems: 10
+        transaction_type_values:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+            - sale
+            - return
+            - adjustment
+        duplicate_content_policy:
+          type: string
+          enum:
+          - retain_and_flag
+        contradictory_sign_policy:
+          type: string
+          enum:
+          - quarantine
+        missing_customer_policy:
+          type: string
+          enum:
+          - retain_for_sales
+        non_merchandise_product_codes:
+          type: array
+          items:
+            type: string
+            maxLength: 200
+          maxItems: 1000
+          uniqueItems: true
+      required:
+      - cancellation_prefixes
+      - transaction_type_values
+      - duplicate_content_policy
+      - contradictory_sign_policy
+      - missing_customer_policy
+      - non_merchandise_product_codes
+    MappingCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        sheet_name:
+          type: string
+          maxLength: 200
+        field_map:
+          $ref: '#/components/schemas/FieldMap'
+        parse_options:
+          $ref: '#/components/schemas/ParseOptions'
+        semantic_rules:
+          $ref: '#/components/schemas/SemanticRules'
+      required:
+      - sheet_name
+      - field_map
+      - parse_options
+      - semantic_rules
+    Mapping:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        upload_id:
+          $ref: '#/components/schemas/UUID'
+        revision:
+          type: integer
+          minimum: 1
+        sheet_name:
+          type: string
+        field_map:
+          $ref: '#/components/schemas/FieldMap'
+        parse_options:
+          $ref: '#/components/schemas/ParseOptions'
+        semantic_rules:
+          $ref: '#/components/schemas/SemanticRules'
+        mapping_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      required:
+      - id
+      - upload_id
+      - revision
+      - sheet_name
+      - field_map
+      - parse_options
+      - semantic_rules
+      - mapping_sha256
+    SourceRow:
+      type: object
+      additionalProperties: false
+      properties:
+        upload_id:
+          $ref: '#/components/schemas/UUID'
+        sheet_name:
+          type: string
+        source_row_number:
+          type: integer
+          minimum: 1
+        invoice_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+        product_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+        event_local:
+          anyOf:
+          - type: string
+          - type: 'null'
+        quantity:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        unit_price:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        signed_amount:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        customer_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+        country:
+          anyOf:
+          - type: string
+          - type: 'null'
+        bucket:
+          type: string
+          enum:
+          - sale
+          - return
+          - excluded
+          - unparseable
+        rule_codes:
+          type: array
+          items:
+            type: string
+      required:
+      - upload_id
+      - sheet_name
+      - source_row_number
+      - invoice_id
+      - product_id
+      - event_local
+      - quantity
+      - unit_price
+      - signed_amount
+      - customer_id
+      - country
+      - bucket
+      - rule_codes
+    Preview:
+      type: object
+      additionalProperties: false
+      properties:
+        mapping_id:
+          $ref: '#/components/schemas/UUID'
+        mapping_sha256:
+          type: string
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceRow'
+          maxItems: 20
+        warnings:
+          type: array
+          items:
+            type: string
+      required:
+      - mapping_id
+      - mapping_sha256
+      - rows
+      - warnings
+    Coverage:
+      type: object
+      additionalProperties: false
+      properties:
+        complete_from:
+          $ref: '#/components/schemas/Date'
+        complete_to:
+          $ref: '#/components/schemas/Date'
+        missing_day_policy:
+          type: string
+          enum:
+          - unknown
+          - observed_zero
+        unknown_dates:
+          type: array
+          items:
+            $ref: '#/components/schemas/Date'
+        assertion:
+          type: string
+          minLength: 10
+          maxLength: 2000
+      required:
+      - complete_from
+      - complete_to
+      - missing_day_policy
+      - unknown_dates
+      - assertion
+      description: An uploader assertion about source coverage, not an automatically verified business fact. Unknown
+        dates exclude affected forecast windows.
+    VersionCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        mapping_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+        source_mode:
+          type: string
+          enum:
+          - replacement
+          - append
+        base_version_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        coverage:
+          $ref: '#/components/schemas/Coverage'
+      required:
+      - mapping_ids
+      - source_mode
+      - base_version_id
+      - coverage
+      description: MVP accepts replacement mode with mappings from one upload; multiple workbook sheets require
+        exactly one selected mapping per sheet and compatible canonical semantics. Unsupported append returns feature_not_enabled;
+        never silently concatenate files.
+    Version:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        dataset_id:
+          $ref: '#/components/schemas/UUID'
+        state:
+          type: string
+          enum:
+          - building
+          - review
+          - ready
+          - failed
+        job_id:
+          $ref: '#/components/schemas/UUID'
+        source_mode:
+          type: string
+          enum:
+          - replacement
+          - append
+        base_version_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        source_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        accepted_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        excluded_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        unparseable_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        reconciliation_difference:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        manifest_sha256:
+          anyOf:
+          - type: string
+          - type: 'null'
+        pipeline_version:
+          type: string
+        metric_version:
+          type: string
+        coverage:
+          $ref: '#/components/schemas/Coverage'
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - dataset_id
+      - state
+      - job_id
+      - source_mode
+      - base_version_id
+      - source_rows
+      - accepted_rows
+      - excluded_rows
+      - unparseable_rows
+      - reconciliation_difference
+      - manifest_sha256
+      - pipeline_version
+      - metric_version
+      - coverage
+      - created_at
+    Finding:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        rule_code:
+          type: string
+        severity:
+          type: string
+          enum:
+          - error
+          - warning
+          - info
+        affected_rows:
+          type: integer
+          minimum: 0
+        parseable_amount:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        message:
+          type: string
+        acknowledged:
+          type: boolean
+      required:
+      - id
+      - version_id
+      - rule_code
+      - severity
+      - affected_rows
+      - parseable_amount
+      - message
+      - acknowledged
+    ReviewCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        finding_id:
+          $ref: '#/components/schemas/UUID'
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 2000
+      required:
+      - finding_id
+      - reason
+    Review:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        finding_id:
+          $ref: '#/components/schemas/UUID'
+        reason:
+          type: string
+        reviewed_by:
+          $ref: '#/components/schemas/UUID'
+        reviewed_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - finding_id
+      - reason
+      - reviewed_by
+      - reviewed_at
+    PublicationCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        expected_revision:
+          type: integer
+          minimum: 0
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 2000
+      required:
+      - version_id
+      - expected_revision
+      - reason
+    Publication:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        dataset_id:
+          $ref: '#/components/schemas/UUID'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        revision:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+        published_by:
+          $ref: '#/components/schemas/UUID'
+        published_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - dataset_id
+      - version_id
+      - revision
+      - reason
+      - published_by
+      - published_at
+    Metric:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          enum:
+          - positive_sales
+          - signed_returns
+          - net_sales
+          - sold_units
+          - paid_orders
+          - average_paid_order_value
+          - repeat_customer_share
+          - top_product_share
+          - top_country_share
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        unit:
+          type: string
+          enum:
+          - currency
+          - units
+          - orders
+          - ratio
+        denominator:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        undefined_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - name
+      - value
+      - unit
+      - denominator
+      - undefined_reason
+    FilterEcho:
+      type: object
+      additionalProperties: false
+      properties:
+        date_from:
+          $ref: '#/components/schemas/Date'
+        date_to:
+          $ref: '#/components/schemas/Date'
+        product_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+        country:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - date_from
+      - date_to
+      - product_id
+      - country
+    Analytics:
+      type: object
+      additionalProperties: false
+      properties:
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        currency:
+          type: string
+        metric_version:
+          type: string
+        filters:
+          $ref: '#/components/schemas/FilterEcho'
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Metric'
+        buckets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              key:
+                type: string
+              metrics:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Metric'
+            required:
+            - key
+            - metrics
+        qualifying_rows:
+          type: integer
+          minimum: 0
+        warnings:
+          type: array
+          items:
+            type: string
+        computed_at:
+          type: string
+          format: date-time
+      required:
+      - version_id
+      - currency
+      - metric_version
+      - filters
+      - metrics
+      - buckets
+      - qualifying_rows
+      - warnings
+      - computed_at
+    Cohorts:
+      type: object
+      additionalProperties: false
+      properties:
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        definition:
+          type: string
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              cohort_month:
+                type: string
+                pattern: ^[0-9]{4}-[0-9]{2}$
+              month_index:
+                type: integer
+                minimum: 0
+              cohort_size:
+                type: integer
+                minimum: 0
+              active_customers:
+                type: integer
+                minimum: 0
+              retention:
+                anyOf:
+                - $ref: '#/components/schemas/Decimal'
+                - type: 'null'
+            required:
+            - cohort_month
+            - month_index
+            - cohort_size
+            - active_customers
+            - retention
+        warnings:
+          type: array
+          items:
+            type: string
+      required:
+      - version_id
+      - definition
+      - rows
+      - warnings
+    RowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceRow'
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+      required:
+      - items
+      - next_cursor
+      - version_id
+      description: Opaque cursor binds version, bucket, filters and source-row tuple; never accepts an arbitrary
+        filesystem offset.
+    HoldoutCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum:
+          - forecast
+          - recommendation
+        final_start:
+          $ref: '#/components/schemas/Date'
+        final_end:
+          $ref: '#/components/schemas/Date'
+        selection_manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: 'Hash of an existing server-validated frozen bundle manifest: stable source/group identities,
+            selected method, predeclared baselines, versions, metrics and reporting rules. A client hash alone is not
+            proof of freshness.'
+        protocol_notes:
+          type: string
+          minLength: 10
+          maxLength: 4000
+      required:
+      - kind
+      - final_start
+      - final_end
+      - selection_manifest_sha256
+      - protocol_notes
+    Holdout:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        state:
+          type: string
+          enum:
+          - frozen
+          - consumed
+        protocol_sha256:
+          type: string
+        definition:
+          $ref: '#/components/schemas/HoldoutCreate'
+        consumed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - id
+      - version_id
+      - state
+      - protocol_sha256
+      - definition
+      - consumed_at
+    ForecastConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum:
+          - backtest
+          - forecast
+        product_ids:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 100
+        country:
+          anyOf:
+          - type: string
+          - type: 'null'
+        horizon_days:
+          type: integer
+          minimum: 1
+          maximum: 28
+        development_cutoffs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Date'
+          maxItems: 10
+        methods:
+          type: array
+          items:
+            type: string
+            enum:
+            - seasonal_naive_7
+            - trailing_mean_7
+            - lag_regression
+            - hist_gradient_boosting
+          minItems: 1
+          uniqueItems: true
+        calendar:
+          $ref: '#/components/schemas/Coverage'
+        selection_rule:
+          type: string
+          enum:
+          - lowest_development_global_wape_then_mae
+        random_seed:
+          type: integer
+          minimum: 0
+      required:
+      - mode
+      - product_ids
+      - country
+      - horizon_days
+      - development_cutoffs
+      - methods
+      - calendar
+      - selection_rule
+      - random_seed
+    RecommendationConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        training_end:
+          $ref: '#/components/schemas/Date'
+        evaluation_end:
+          $ref: '#/components/schemas/Date'
+        k:
+          type: integer
+          minimum: 1
+          maximum: 50
+        methods:
+          type: array
+          items:
+            type: string
+            enum:
+            - popularity
+            - copurchase
+          minItems: 2
+          maxItems: 2
+          uniqueItems: true
+        repeat_purchase_policy:
+          type: string
+          enum:
+          - allow
+          - exclude_seen
+        smoothing_alpha:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+      required:
+      - training_end
+      - evaluation_end
+      - k
+      - methods
+      - repeat_purchase_policy
+      - smoothing_alpha
+    ExperimentCreate:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        properties:
+          kind:
+            const: forecast
+          evaluation_scope:
+            type: string
+            enum:
+            - development
+            - final
+            - exploratory
+          holdout_id:
+            anyOf:
+            - $ref: '#/components/schemas/UUID'
+            - type: 'null'
+          config:
+            $ref: '#/components/schemas/ForecastConfig'
+          external_exposure:
+            $ref: '#/components/schemas/ExposureDeclaration'
+        required:
+        - kind
+        - evaluation_scope
+        - holdout_id
+        - config
+        allOf:
+        - if:
+            properties:
+              evaluation_scope:
+                const: final
+            required:
+            - evaluation_scope
+          then:
+            required:
+            - external_exposure
+      - type: object
+        additionalProperties: false
+        properties:
+          kind:
+            const: recommendation
+          evaluation_scope:
+            type: string
+            enum:
+            - development
+            - final
+            - exploratory
+          holdout_id:
+            anyOf:
+            - $ref: '#/components/schemas/UUID'
+            - type: 'null'
+          config:
+            $ref: '#/components/schemas/RecommendationConfig'
+          external_exposure:
+            $ref: '#/components/schemas/ExposureDeclaration'
+        required:
+        - kind
+        - evaluation_scope
+        - holdout_id
+        - config
+        allOf:
+        - if:
+            properties:
+              evaluation_scope:
+                const: final
+            required:
+            - evaluation_scope
+          then:
+            required:
+            - external_exposure
+    ExperimentMetric:
+      type: object
+      additionalProperties: false
+      properties:
+        method:
+          type: string
+        metric:
+          type: string
+        value:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        support:
+          type: integer
+          minimum: 0
+        undefined_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - method
+      - metric
+      - value
+      - support
+      - undefined_reason
+    Experiment:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        job_id:
+          $ref: '#/components/schemas/UUID'
+        kind:
+          type: string
+          enum:
+          - forecast
+          - recommendation
+        evaluation_scope:
+          type: string
+          enum:
+          - development
+          - final
+          - exploratory
+        state:
+          type: string
+          enum:
+          - queued
+          - running
+          - ready
+          - failed
+          - ineligible
+          - cancelled
+        input:
+          $ref: '#/components/schemas/ExperimentCreate'
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExperimentMetric'
+        eligibility_reasons:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+        code_revision:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - version_id
+      - job_id
+      - kind
+      - evaluation_scope
+      - state
+      - input
+      - metrics
+      - eligibility_reasons
+      - warnings
+      - code_revision
+      - created_at
+    ForecastPoint:
+      type: object
+      additionalProperties: false
+      properties:
+        product_id:
+          type: string
+        date:
+          $ref: '#/components/schemas/Date'
+        cutoff:
+          $ref: '#/components/schemas/Date'
+        method:
+          type: string
+        actual_units:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        predicted_units:
+          $ref: '#/components/schemas/Decimal'
+        horizon_step:
+          type: integer
+          minimum: 1
+      required:
+      - product_id
+      - date
+      - cutoff
+      - method
+      - actual_units
+      - predicted_units
+      - horizon_step
+    RecommendationPoint:
+      type: object
+      additionalProperties: false
+      properties:
+        customer_key:
+          type: string
+        basket_key:
+          type: string
+        cutoff:
+          $ref: '#/components/schemas/Date'
+        method:
+          type: string
+        product_id:
+          type: string
+        rank:
+          type: integer
+          minimum: 1
+        relevant:
+          type: boolean
+      required:
+      - customer_key
+      - basket_key
+      - cutoff
+      - method
+      - product_id
+      - rank
+      - relevant
+    PredictionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        experiment_id:
+          $ref: '#/components/schemas/UUID'
+        items:
+          type: array
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/ForecastPoint'
+            - $ref: '#/components/schemas/RecommendationPoint'
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - experiment_id
+      - items
+      - next_cursor
+    ScenarioCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        experiment_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        observations:
+          type: string
+          maxLength: 8000
+        assumptions:
+          type: string
+          minLength: 5
+          maxLength: 4000
+        adjustment_pct:
+          anyOf:
+          - type: number
+            minimum: -100
+            maximum: 1000
+          - type: 'null'
+        limitations:
+          type: string
+          maxLength: 8000
+      required:
+      - version_id
+      - experiment_id
+      - title
+      - observations
+      - assumptions
+      - adjustment_pct
+      - limitations
+    Scenario:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        dataset_id:
+          $ref: '#/components/schemas/UUID'
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        experiment_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        title:
+          type: string
+        observations:
+          type: string
+        assumptions:
+          type: string
+        adjustment_pct:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        limitations:
+          type: string
+        status:
+          type: string
+          enum:
+          - draft
+          - reviewed
+          - archived
+        revision:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - dataset_id
+      - version_id
+      - experiment_id
+      - title
+      - observations
+      - assumptions
+      - adjustment_pct
+      - limitations
+      - status
+      - revision
+      - created_at
+    ScenarioPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        observations:
+          type: string
+          maxLength: 8000
+        assumptions:
+          type: string
+          minLength: 5
+          maxLength: 4000
+        adjustment_pct:
+          anyOf:
+          - type: number
+            minimum: -100
+            maximum: 1000
+          - type: 'null'
+        limitations:
+          type: string
+          maxLength: 8000
+        status:
+          type: string
+          enum:
+          - draft
+          - reviewed
+          - archived
+      required:
+      - expected_revision
+    TaskCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        assignee_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        due_date:
+          anyOf:
+          - $ref: '#/components/schemas/Date'
+          - type: 'null'
+      required:
+      - title
+      - assignee_id
+      - due_date
+    TaskPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        assignee_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        due_date:
+          anyOf:
+          - $ref: '#/components/schemas/Date'
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - done
+          - cancelled
+        outcome:
+          anyOf:
+          - type: string
+            maxLength: 4000
+          - type: 'null'
+      required:
+      - expected_revision
+    Task:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        scenario_id:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+        assignee_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        due_date:
+          anyOf:
+          - $ref: '#/components/schemas/Date'
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - done
+          - cancelled
+        outcome:
+          anyOf:
+          - type: string
+          - type: 'null'
+        revision:
+          type: integer
+          minimum: 0
+      required:
+      - id
+      - scenario_id
+      - title
+      - assignee_id
+      - due_date
+      - status
+      - outcome
+      - revision
+    Job:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        kind:
+          type: string
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - succeeded
+          - failed
+          - cancelled
+          - dead_letter
+        stage:
+          type: string
+        progress:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 100
+          - type: 'null'
+        processed_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        total_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        attempt_count:
+          type: integer
+          minimum: 0
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - kind
+      - status
+      - stage
+      - progress
+      - processed_rows
+      - total_rows
+      - attempt_count
+      - error_code
+      - updated_at
+    Audit:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        actor_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        action:
+          type: string
+        resource_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        summary:
+          type: string
+      required:
+      - id
+      - actor_id
+      - action
+      - resource_id
+      - created_at
+      - summary
+    DatasetPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dataset'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    VersionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Version'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    FindingPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    PublicationPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Publication'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ExperimentPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Experiment'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ScenarioPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Scenario'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    TaskPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        next_cursor:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    AuditPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Audit'
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    ExportCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        date_from:
+          $ref: '#/components/schemas/Date'
+        date_to:
+          $ref: '#/components/schemas/Date'
+        product_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+        country:
+          anyOf:
+          - type: string
+          - type: 'null'
+        kind:
+          type: string
+          enum:
+          - analytics
+          - quality
+          - normalized_rows
+      required:
+      - date_from
+      - date_to
+      - product_id
+      - country
+      - kind
+    ScenarioProjection:
+      type: object
+      additionalProperties: false
+      required:
+      - scenario_id
+      - revision
+      - version_id
+      - experiment_id
+      - assumption
+      - points
+      - next_cursor
+      properties:
+        scenario_id:
+          $ref: '#/components/schemas/UUID'
+        revision:
+          type: integer
+          minimum: 0
+        version_id:
+          $ref: '#/components/schemas/UUID'
+        experiment_id:
+          $ref: '#/components/schemas/UUID'
+        assumption:
+          type: string
+        points:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+            - product_id
+            - date
+            - baseline_units
+            - adjusted_units
+            - difference_units
+            properties:
+              product_id:
+                type: string
+              date:
+                $ref: '#/components/schemas/Date'
+              baseline_units:
+                $ref: '#/components/schemas/Decimal'
+              adjusted_units:
+                $ref: '#/components/schemas/Decimal'
+              difference_units:
+                $ref: '#/components/schemas/Decimal'
+        next_cursor:
+          type:
+          - string
+          - 'null'

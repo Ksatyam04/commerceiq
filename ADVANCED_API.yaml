@@ -1,0 +1,1317 @@
+openapi: 3.1.0
+info:
+  title: CommerceIQ required advanced method routes
+  version: 1.0.0
+  description: 'Additional routes merged with the existing product API. Required post-MVP regression/clustering
+    portfolio coverage, not an implemented service. Existing API.yaml supplies common typed schemas. Use commerceiq_session,
+    active membership, X-CSRF-Token and shared idempotency_records. No new experiment exposure registry: the base
+    global commerce_evaluation_exposures rules govern cross-version/reimport reuse.'
+servers:
+- url: http://127.0.0.1:8102
+paths:
+  /api/v1/tenants/{tenant_id}/versions/{version_id}/segment-runs:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: version_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    post:
+      operationId: createSegmentRun
+      summary: Queue a versioned RFM and clustering run
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      responses:
+        '202':
+          description: Queue a versioned RFM and clustering run
+          content:
+            application/json:
+              schema:
+                $ref: ./API.yaml#/components/schemas/JobAccepted
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - $ref: '#/components/parameters/SegmentCSRF'
+      - $ref: '#/components/parameters/SegmentIdempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SegmentRunCreate'
+      description: Input version must be ready and owned by this tenant. Atomically persist frozen input/config,
+        run, job, audit and idempotency receipt. The worker derives canonical source groups from immutable lineage,
+        sets their manifest hash once and registers inspection through commerce_evaluation_exposures before reading
+        outcome values or exposing results. Preserve full config; require recent_days < lapsed_days <= lookback_days
+        and positive high_spend. Ineligible clustering still yields rule segments when possible. No input SQL or
+        model upload.
+    get:
+      operationId: listSegmentRuns
+      summary: List persisted segment runs
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List persisted segment runs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentRunPage'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - &id001
+        name: cursor
+        in: query
+        required: false
+        schema:
+          $ref: ./API.yaml#/components/schemas/UUID
+      - &id002
+        name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: getSegmentRun
+      summary: Read actual eligibility, diagnostics and artifacts
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read actual eligibility, diagnostics and artifacts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentRun'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      description: Queued/running diagnostics are null. Ready ineligible means no fitted cluster model; it is not
+        invented model success. All summaries are from saved current-run artifacts. Shared jobs/events supply real
+        progress and cancellation.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/members:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: listSegmentMembers
+      summary: Inspect persisted eligible member assignments
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Inspect persisted eligible member assignments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentMemberPage'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - *id001
+      - *id002
+      - name: segment_key
+        in: query
+        required: false
+        schema: &id003
+          type: string
+          pattern: ^(cluster:[1-6]|rule:(recent_repeat_high_spend|long_since_purchase|single_observed_order|other_observed))$
+      - name: outliers_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+      description: Ready runs only. Unknown customers do not receive fabricated IDs or memberships. customer_ref
+        is authorized tenant data, omitted from logs and notifications. UUID cursor orders members by immutable
+        id.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/members/{member_id}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: member_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: getSegmentMember
+      summary: Read one member and feature explanation
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read one member and feature explanation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentMember'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      description: Check both run and member tenant ownership and exact run_id relationship. Reuse saved transforms;
+        never refit during inspection.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/members/{member_id}/orders:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: member_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: listSegmentMemberOrders
+      summary: Inspect scoped observed order evidence
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Inspect scoped observed order evidence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentOrderPage'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      description: Server derives the customer/version/date-window from the immutable member and run. Do not accept
+        an arbitrary customer ID or SQL filter. Return only contributing qualifying paid orders; signed return evidence
+        is separately identified and never invents cancellation-to-original linkage. Lineage samples are capped
+        with an explicit truncation flag.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/labels:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: listSegmentLabels
+      summary: Read analyst descriptions for this run
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read analyst descriptions for this run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentLabelPage'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - *id001
+      - *id002
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/labels/{segment_key}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: segment_key
+      in: path
+      required: true
+      schema: *id003
+    put:
+      operationId: putSegmentLabel
+      summary: Create or revise an analyst segment label
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      responses:
+        '200':
+          description: Create or revise an analyst segment label
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentLabel'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - $ref: '#/components/parameters/SegmentCSRF'
+      - $ref: '#/components/parameters/SegmentIdempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SegmentLabelPut'
+      description: A ready run and an existing nonempty segment are required. expected_revision=null creates only
+        if absent; otherwise match the saved revision and increment it. Return 409 on conflict. Idempotency preserves
+        retries after a lost response. Audit label and rationale edits; no label copying by cluster number across
+        runs.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/actions:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    post:
+      operationId: createSegmentAction
+      summary: Create a linked scenario and assigned action task
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      responses:
+        '201':
+          description: Create a linked scenario and assigned action task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentAction'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - $ref: '#/components/parameters/SegmentCSRF'
+      - $ref: '#/components/parameters/SegmentIdempotency'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SegmentActionCreate'
+      description: Atomically create existing commerce_scenarios and commerce_tasks plus audit/idempotency receipt.
+        Preallocate scenario/task UUIDs; set segment_run_id, segment_key, segment_initial_task_id and the same version;
+        experiment_id/adjustment_pct stay null. Insert the initial task before committing its deferred composite
+        FK. Validate a nonempty segment and active assignee. No customer messaging, causal-uplift claim or automatic
+        commercial action.
+    get:
+      operationId: listSegmentActions
+      summary: List scenarios and tasks tied to a saved segment run
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: List scenarios and tasks tied to a saved segment run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentActionPage'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      parameters:
+      - *id001
+      - *id002
+      description: Read durable scenario.segment_initial_task_id and its same-scenario FK. Existing scenario/task
+        routes remain authoritative for edits. Task counts use a correctly grouped query; no row-multiplying join.
+  /api/v1/tenants/{tenant_id}/segment-runs/{run_id}/artifacts/{artifact_kind}:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: run_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: artifact_kind
+      in: path
+      required: true
+      schema:
+        type: string
+        enum:
+        - features
+        - model
+        - report
+    get:
+      operationId: downloadSegmentArtifact
+      summary: Download an authorized immutable segment artifact
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Download an authorized immutable segment artifact
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      description: Resolve the registered stored_file ID from the run, verify tenant, availability, allowed kind
+        and hash manifest; never accept a filesystem path. Do not load untrusted user-provided model bundles. A
+        missing or mismatched artifact is unavailable, not silently regenerated.
+  /api/v1/tenants/{tenant_id}/experiments/{experiment_id}/regression-details:
+    parameters:
+    - name: tenant_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    - name: experiment_id
+      in: path
+      required: true
+      schema:
+        $ref: ./API.yaml#/components/schemas/UUID
+    get:
+      operationId: getRidgeMethodDetails
+      summary: Read saved trained ridge coefficients and evaluation
+      security:
+      - SegmentSession: []
+      x-roles:
+      - owner
+      - editor
+      - viewer
+      responses:
+        '200':
+          description: Read saved trained ridge coefficients and evaluation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RidgeMethodDetails'
+        default:
+          $ref: '#/components/responses/SegmentProblem'
+      description: Requires a ready owned forecast experiment containing method=lag_regression with direct_ridge_lags_v1
+        artifacts. Launch through the existing experiment endpoint with both baseline methods and lag_regression.
+        Model identity, baseline bundle and global exposure rules follow the base contract. Wrong method or unfinished
+        results return a structured error; no fitting occurs in GET.
+components:
+  securitySchemes:
+    SegmentSession:
+      type: apiKey
+      in: cookie
+      name: commerceiq_session
+  parameters:
+    SegmentCSRF:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 512
+    SegmentIdempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  responses:
+    SegmentProblem:
+      description: Structured validation, authorization, conflict, ineligibility, unavailable-artifact or resource-limit
+        problem. No secrets or raw rows.
+      content:
+        application/problem+json:
+          schema:
+            $ref: ./API.yaml#/components/schemas/Problem
+  schemas:
+    SegmentRuleThresholds:
+      type: object
+      additionalProperties: false
+      properties:
+        recent_days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        lapsed_days:
+          type: integer
+          minimum: 2
+          maximum: 730
+        repeat_orders:
+          type: integer
+          minimum: 2
+          maximum: 100000
+        high_spend:
+          $ref: ./API.yaml#/components/schemas/Decimal
+      required:
+      - recent_days
+      - lapsed_days
+      - repeat_orders
+      - high_spend
+    SegmentRunCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        as_of_date:
+          $ref: ./API.yaml#/components/schemas/Date
+        lookback_days:
+          type: integer
+          minimum: 30
+          maximum: 730
+        rule_thresholds:
+          $ref: '#/components/schemas/SegmentRuleThresholds'
+        random_seed:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        k_values:
+          type: array
+          items:
+            type: integer
+            minimum: 2
+            maximum: 6
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+        fit_customer_limit:
+          type: integer
+          minimum: 50
+          maximum: 20000
+        silhouette_sample_limit:
+          type: integer
+          minimum: 100
+          maximum: 2000
+        stability_repeats:
+          const: 5
+        n_init:
+          const: 10
+        max_iter:
+          const: 300
+      required:
+      - as_of_date
+      - lookback_days
+      - rule_thresholds
+      - random_seed
+      - k_values
+      - fit_customer_limit
+      - silhouette_sample_limit
+      - stability_repeats
+      - n_init
+      - max_iter
+    SegmentCandidate:
+      type: object
+      additionalProperties: false
+      properties:
+        k:
+          type: integer
+          minimum: 2
+          maximum: 6
+        eligible:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+        fit_customers:
+          type: integer
+          minimum: 0
+        silhouette:
+          anyOf:
+          - type: number
+            minimum: -1
+            maximum: 1
+          - type: 'null'
+        inertia:
+          anyOf:
+          - type: number
+            minimum: 0
+          - type: 'null'
+        smallest_cluster_count:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        largest_cluster_share:
+          anyOf:
+          - type: number
+            minimum: 0
+            maximum: 1
+          - type: 'null'
+      required:
+      - k
+      - eligible
+      - reasons
+      - fit_customers
+      - silhouette
+      - inertia
+      - smallest_cluster_count
+      - largest_cluster_share
+    SegmentSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        segment_key: *id003
+        member_count:
+          type: integer
+          minimum: 0
+        share:
+          type: number
+          minimum: 0
+          maximum: 1
+        median_recency:
+          type: number
+          minimum: 0
+        median_frequency:
+          type: number
+          minimum: 0
+        median_monetary:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        iqr_recency:
+          type: number
+          minimum: 0
+        iqr_frequency:
+          type: number
+          minimum: 0
+        iqr_monetary:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        outlier_count:
+          type: integer
+          minimum: 0
+      required:
+      - segment_key
+      - member_count
+      - share
+      - median_recency
+      - median_frequency
+      - median_monetary
+      - iqr_recency
+      - iqr_frequency
+      - iqr_monetary
+      - outlier_count
+    SegmentDiagnostics:
+      type: object
+      additionalProperties: false
+      properties:
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentCandidate'
+        stability_ari:
+          type: array
+          items:
+            type: number
+            minimum: -1
+            maximum: 1
+          maxItems: 5
+        median_stability_ari:
+          anyOf:
+          - type: number
+            minimum: -1
+            maximum: 1
+          - type: 'null'
+        anchor_customer_count:
+          type: integer
+          minimum: 0
+        rule_cluster_cross_tab:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              rule_segment: &id004
+                type: string
+                enum:
+                - recent_repeat_high_spend
+                - long_since_purchase
+                - single_observed_order
+                - other_observed
+              cluster_no:
+                type: integer
+                minimum: 1
+                maximum: 6
+              count:
+                type: integer
+                minimum: 0
+            required:
+            - rule_segment
+            - cluster_no
+            - count
+        summaries:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentSummary'
+        excluded_reasons:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              reason:
+                type: string
+              count:
+                type: integer
+                minimum: 0
+            required:
+            - reason
+            - count
+        warnings:
+          type: array
+          items:
+            type: string
+        duration_seconds:
+          type: number
+          minimum: 0
+        peak_memory_bytes:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+      required:
+      - candidates
+      - stability_ari
+      - median_stability_ari
+      - anchor_customer_count
+      - rule_cluster_cross_tab
+      - summaries
+      - excluded_reasons
+      - warnings
+      - duration_seconds
+      - peak_memory_bytes
+    SegmentArtifact:
+      type: object
+      additionalProperties: false
+      properties:
+        file_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          minimum: 0
+      required:
+      - file_id
+      - sha256
+      - mime_type
+      - size_bytes
+    SegmentRun:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        dataset_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        version_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        job_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        state:
+          type: string
+          enum:
+          - queued
+          - running
+          - ready
+          - failed
+          - cancelled
+        clustering_status:
+          type: string
+          enum:
+          - pending
+          - recommended
+          - rules_preferred
+          - ineligible
+        config:
+          $ref: '#/components/schemas/SegmentRunCreate'
+        feature_version:
+          type: string
+        code_revision:
+          type: string
+        source_group_manifest_sha256:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+        eligible_customers:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        excluded_customers:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        anonymous_rows:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+        fit_customers:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 20000
+          - type: 'null'
+        selected_k:
+          anyOf:
+          - type: integer
+            minimum: 2
+            maximum: 6
+          - type: 'null'
+        diagnostics:
+          anyOf:
+          - $ref: '#/components/schemas/SegmentDiagnostics'
+          - type: 'null'
+        feature_artifact:
+          anyOf:
+          - $ref: '#/components/schemas/SegmentArtifact'
+          - type: 'null'
+        model_artifact:
+          anyOf:
+          - $ref: '#/components/schemas/SegmentArtifact'
+          - type: 'null'
+        report_artifact:
+          anyOf:
+          - $ref: '#/components/schemas/SegmentArtifact'
+          - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+      required:
+      - id
+      - dataset_id
+      - version_id
+      - job_id
+      - state
+      - clustering_status
+      - config
+      - feature_version
+      - code_revision
+      - source_group_manifest_sha256
+      - eligible_customers
+      - excluded_customers
+      - anonymous_rows
+      - fit_customers
+      - selected_k
+      - diagnostics
+      - feature_artifact
+      - model_artifact
+      - report_artifact
+      - created_at
+      - completed_at
+    SegmentMember:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        run_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        customer_key:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        customer_ref:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        recency_days:
+          type: integer
+          minimum: 0
+          maximum: 730
+        frequency_orders:
+          type: integer
+          minimum: 1
+        monetary_value:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        signed_return_amount:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        rule_segment: *id004
+        cluster_no:
+          anyOf:
+          - type: integer
+            minimum: 1
+            maximum: 6
+          - type: 'null'
+        standardized_features:
+          anyOf:
+          - type: object
+            additionalProperties: false
+            properties:
+              recency:
+                type: number
+              frequency:
+                type: number
+              monetary:
+                type: number
+            required:
+            - recency
+            - frequency
+            - monetary
+          - type: 'null'
+        centroid_distance:
+          anyOf:
+          - type: number
+            minimum: 0
+          - type: 'null'
+        outlier_reasons:
+          type: array
+          items:
+            type: string
+            enum:
+            - feature_tail
+            - centroid_distance
+          uniqueItems: true
+      required:
+      - id
+      - run_id
+      - customer_key
+      - customer_ref
+      - recency_days
+      - frequency_orders
+      - monetary_value
+      - signed_return_amount
+      - rule_segment
+      - cluster_no
+      - standardized_features
+      - centroid_distance
+      - outlier_reasons
+    SegmentOrder:
+      type: object
+      additionalProperties: false
+      properties:
+        invoice_id:
+          type: string
+        first_event_local:
+          type: string
+        last_event_local:
+          type: string
+        qualifying_lines:
+          type: integer
+          minimum: 1
+        positive_amount:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        signed_return_amount:
+          $ref: ./API.yaml#/components/schemas/Decimal
+        source_rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              upload_id:
+                $ref: ./API.yaml#/components/schemas/UUID
+              sheet_name:
+                type: string
+              source_row_number:
+                type: integer
+                minimum: 1
+            required:
+            - upload_id
+            - sheet_name
+            - source_row_number
+          maxItems: 20
+        source_rows_truncated:
+          type: boolean
+      required:
+      - invoice_id
+      - first_event_local
+      - last_event_local
+      - qualifying_lines
+      - positive_amount
+      - signed_return_amount
+      - source_rows
+      - source_rows_truncated
+    SegmentOrderPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentOrder'
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+        run_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        member_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+      required:
+      - items
+      - next_cursor
+      - run_id
+      - member_id
+      - currency
+    SegmentLabelPut:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+        rationale:
+          type: string
+          minLength: 10
+          maxLength: 2000
+        expected_revision:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+      required:
+      - label
+      - rationale
+      - expected_revision
+    SegmentLabel:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        run_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        segment_key: *id003
+        label:
+          type: string
+        rationale:
+          type: string
+        revision:
+          type: integer
+          minimum: 0
+        updated_by:
+          $ref: ./API.yaml#/components/schemas/UUID
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - run_id
+      - segment_key
+      - label
+      - rationale
+      - revision
+      - updated_by
+      - updated_at
+    SegmentActionCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        segment_key: *id003
+        title:
+          type: string
+          minLength: 1
+          maxLength: 160
+        observations:
+          type: string
+          minLength: 10
+          maxLength: 8000
+        assumptions:
+          type: string
+          minLength: 5
+          maxLength: 4000
+        limitations:
+          type: string
+          minLength: 5
+          maxLength: 8000
+        task:
+          $ref: ./API.yaml#/components/schemas/TaskCreate
+      required:
+      - segment_key
+      - title
+      - observations
+      - assumptions
+      - limitations
+      - task
+    SegmentAction:
+      type: object
+      additionalProperties: false
+      properties:
+        scenario_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        run_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        segment_key: *id003
+        version_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        initial_task_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        title:
+          type: string
+        scenario_status:
+          type: string
+          enum:
+          - draft
+          - reviewed
+          - archived
+        task_count:
+          type: integer
+          minimum: 1
+      required:
+      - scenario_id
+      - run_id
+      - segment_key
+      - version_id
+      - initial_task_id
+      - title
+      - scenario_status
+      - task_count
+    SegmentActionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentAction'
+        next_cursor:
+          anyOf:
+          - $ref: ./API.yaml#/components/schemas/UUID
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    RidgeCoefficient:
+      type: object
+      additionalProperties: false
+      properties:
+        horizon_step:
+          type: integer
+          minimum: 1
+          maximum: 7
+        feature:
+          type: string
+        coefficient:
+          type: number
+        feature_mean:
+          anyOf:
+          - type: number
+          - type: 'null'
+        feature_scale:
+          anyOf:
+          - type: number
+          - type: 'null'
+      required:
+      - horizon_step
+      - feature
+      - coefficient
+      - feature_mean
+      - feature_scale
+    RidgeMethodDetails:
+      type: object
+      additionalProperties: false
+      properties:
+        experiment_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        version_id:
+          $ref: ./API.yaml#/components/schemas/UUID
+        profile:
+          const: direct_ridge_lags_v1
+        objective:
+          const: sum_squared_error_plus_alpha_l2_unpenalized_intercept
+        alpha_grid:
+          type: array
+          prefixItems:
+          - const: 0.1
+          - const: 1.0
+          - const: 10.0
+          minItems: 3
+          maxItems: 3
+        horizons:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              step:
+                type: integer
+                minimum: 1
+                maximum: 7
+              chosen_alpha:
+                type: number
+                exclusiveMinimum: 0
+              training_examples:
+                type: integer
+                minimum: 0
+              intercept:
+                type: number
+              clipped_predictions:
+                type: integer
+                minimum: 0
+            required:
+            - step
+            - chosen_alpha
+            - training_examples
+            - intercept
+            - clipped_predictions
+          minItems: 7
+          maxItems: 7
+        coefficients:
+          type: array
+          items:
+            $ref: '#/components/schemas/RidgeCoefficient'
+        metrics:
+          type: array
+          items:
+            $ref: ./API.yaml#/components/schemas/ExperimentMetric
+        model_manifest_sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        warnings:
+          type: array
+          items:
+            type: string
+      required:
+      - experiment_id
+      - version_id
+      - profile
+      - objective
+      - alpha_grid
+      - horizons
+      - coefficients
+      - metrics
+      - model_manifest_sha256
+      - warnings
+    SegmentRunPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentRun'
+        next_cursor:
+          anyOf:
+          - $ref: ./API.yaml#/components/schemas/UUID
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    SegmentMemberPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentMember'
+        next_cursor:
+          anyOf:
+          - $ref: ./API.yaml#/components/schemas/UUID
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
+    SegmentLabelPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SegmentLabel'
+        next_cursor:
+          anyOf:
+          - $ref: ./API.yaml#/components/schemas/UUID
+          - type: 'null'
+      required:
+      - items
+      - next_cursor
