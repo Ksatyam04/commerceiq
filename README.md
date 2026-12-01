@@ -4,9 +4,15 @@ Commerce data ingestion, versioned quality review, and reproducible analytics.
 
 ## Status
 
-A CSV reader and local diagnostics are implemented. The database-backed workflow is pending.
+C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. The database-backed upload, worker, Parquet build, and publication workflows are pending.
 
 The reference implementation is AI-assisted. Evaluation results are added after their checks run.
+
+Run the offline checks from the repository root with Python 3.12. They generate original synthetic fixtures and require neither a database nor additional packages.
+
+```powershell
+python -m unittest discover -s backend/tests -v
+```
 
 ## Project documentation
 
