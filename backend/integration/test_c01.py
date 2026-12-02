@@ -197,6 +197,32 @@ class NativeFoundation(unittest.TestCase):
         self.assertEqual(client.get("/health/ready").status_code, 200)
         self.tenant(client)
 
+    def test_readiness_checks_dataset_write_permissions(self):
+        cases = (
+            ("REVOKE INSERT (created_by) ON commerce_datasets FROM {}",
+             "GRANT INSERT (created_by) ON commerce_datasets TO {}"),
+            ("REVOKE UPDATE (revision) ON commerce_datasets FROM {}",
+             "GRANT UPDATE (revision) ON commerce_datasets TO {}"),
+            ("GRANT INSERT (current_version_id) ON commerce_datasets TO {}",
+             "REVOKE INSERT (current_version_id) ON commerce_datasets FROM {}"),
+            ("GRANT UPDATE (current_version_id) ON commerce_datasets TO {}",
+             "REVOKE UPDATE (current_version_id) ON commerce_datasets FROM {}"),
+        )
+        client = self.browser()
+        self.assertEqual(client.get("/health/ready").status_code, 200)
+        role = sql.Identifier(self.runtime_role)
+        for change, restore in cases:
+            with self.subTest(change=change):
+                with self.scoped_connection(self.owner_url) as conn:
+                    conn.execute(sql.SQL(change).format(role))
+                try:
+                    self.assertEqual(client.get("/health/live").status_code, 200)
+                    self.assertEqual(client.get("/health/ready").status_code, 503)
+                finally:
+                    with self.scoped_connection(self.owner_url) as conn:
+                        conn.execute(sql.SQL(restore).format(role))
+                self.assertEqual(client.get("/health/ready").status_code, 200)
+
     def test_readiness_rejects_runtime_schema_create_privilege(self):
         client = self.browser()
         self.assertEqual(client.get("/health/ready").status_code, 200)

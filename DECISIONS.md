@@ -39,3 +39,7 @@ Accepted 2026-12-02. Readiness returned HTTP 200 after the fixture granted the r
 ## ADR C01 — require the audit write grant at readiness
 
 Accepted 2026-12-02. The C01 grant migration gives the runtime role `INSERT` on `audit_events` because tenant creation, membership changes and dataset writes record their audit events in the same transaction. Readiness returned HTTP 200 after the disposable fixture revoked that grant, even though tenant creation rolled back. Check the effective table grant during startup and readiness. The development role already holds the grant from migration 001. [C01 verification](reports/verification/c01.md) records the regression and recovery.
+
+## ADR C01 — verify dataset write grants at readiness
+
+Accepted 2026-12-02. Readiness returned HTTP 200 after the fixture removed grants required to create datasets and increment revisions. It also reported healthy after the role gained direct update permission on the publication pointer. Verify the effective column privileges required by migration 001 and deny direct pointer inserts and updates while the C01 API serves dataset metadata. The existing development grants satisfy this check. [C01 verification](reports/verification/c01.md) records the regression and restoration.

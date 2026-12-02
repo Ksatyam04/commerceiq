@@ -76,6 +76,19 @@ def runtime_ready(conn) -> bool:
             AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')
             AND has_table_privilege(to_regclass('audit_events'), 'INSERT')
             AND NOT EXISTS (
+                -- Match the dataset metadata write boundary in migration 001.
+                SELECT 1 FROM (VALUES
+                    ('tenant_id', 'INSERT', true), ('name', 'INSERT', true),
+                    ('currency', 'INSERT', true), ('timezone_basis', 'INSERT', true),
+                    ('timezone_name', 'INSERT', true), ('created_by', 'INSERT', true),
+                    ('name', 'UPDATE', true), ('revision', 'UPDATE', true),
+                    ('archived', 'UPDATE', true),
+                    ('current_version_id', 'INSERT', false), ('current_version_id', 'UPDATE', false)
+                ) AS required(column_name, privilege, allowed)
+                WHERE has_column_privilege(to_regclass('commerce_datasets'), column_name, privilege)
+                      IS DISTINCT FROM allowed
+            )
+            AND NOT EXISTS (
                 SELECT 1 FROM pg_class c
                 JOIN pg_attribute a ON a.attrelid = c.oid
                 WHERE c.relnamespace = to_regnamespace(current_schema())
