@@ -31,3 +31,7 @@ Accepted 2026-12-02. Startup and readiness checked active RLS only on datasets, 
 ## ADR C01 — verify the tenant policy at startup and readiness
 
 Accepted 2026-12-02. Active and forced RLS flags remained set when the tenant policy was removed, its write predicate was broadened, or a new permissive read policy widened access. Startup and readiness now inspect the PostgreSQL 17 policy catalog for the shared tenant predicate on reads and writes. Applicable permissive policies combine with OR, so the runtime role must have exactly one such policy. Restrictive policies can still narrow access. The check compares the PostgreSQL 17 catalog expressions to the predicates installed by the shared and domain baseline. The baseline and grants are unchanged. [C01 verification](reports/verification/c01.md) records the HTTP results from the disposable fixture.
+
+## ADR C01 — require the runtime role to lack schema CREATE
+
+Accepted 2026-12-02. Readiness returned HTTP 200 after the fixture granted the runtime role `CREATE` on the application schema. That grant lets the role own new objects in the schema and conflicts with the separation of migration and runtime privileges. Use PostgreSQL's effective schema privilege check in the existing startup and readiness query. The configured development roles already satisfy the check, so no migration is required. [C01 verification](reports/verification/c01.md) records the before-and-after result.

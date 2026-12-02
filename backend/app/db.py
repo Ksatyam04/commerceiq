@@ -70,6 +70,7 @@ def runtime_ready(conn) -> bool:
     return conn.execute("""
         SELECT coalesce(
             current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
+            AND NOT has_schema_privilege(current_schema(), 'CREATE')
             AND has_table_privilege(to_regclass('auth_sessions'), 'SELECT')
             AND has_table_privilege(to_regclass('memberships'), 'SELECT')
             AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')

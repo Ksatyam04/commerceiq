@@ -154,9 +154,10 @@ class NativeFoundation(unittest.TestCase):
             privileges = conn.execute("""
                 SELECT row_security_active(%s) AS rls,
                        has_column_privilege(%s, 'tenant_id', 'INSERT') AS dataset_write,
-                       has_column_privilege(%s, 'current_version_id', 'UPDATE') AS publish
-            """, (dataset, dataset, dataset)).fetchone()
-            self.assertEqual(privileges, {"rls": True, "dataset_write": True, "publish": False})
+                       has_column_privilege(%s, 'current_version_id', 'UPDATE') AS publish,
+                       has_schema_privilege(%s, 'CREATE') AS schema_create
+            """, (dataset, dataset, dataset, schema)).fetchone()
+            self.assertEqual(privileges, {"rls": True, "dataset_write": True, "publish": False, "schema_create": False})
 
     def assert_migrated_catalog(self, conn, schema):
         catalog = conn.execute("""
@@ -174,6 +175,25 @@ class NativeFoundation(unittest.TestCase):
         with TestClient(owner_app, base_url=ORIGIN) as client:
             self.assertEqual(client.get("/health/live").status_code, 200)
             self.assertEqual(client.get("/health/ready").status_code, 503)
+
+    def test_readiness_rejects_runtime_schema_create_privilege(self):
+        client = self.browser()
+        self.assertEqual(client.get("/health/ready").status_code, 200)
+        grant = sql.SQL("GRANT CREATE ON SCHEMA {} TO {}").format(
+            sql.Identifier(self.schema), sql.Identifier(self.runtime_role),
+        )
+        revoke = sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(
+            sql.Identifier(self.schema), sql.Identifier(self.runtime_role),
+        )
+        with connect(self.owner_url) as conn:
+            conn.execute(grant)
+        try:
+            self.assertEqual(client.get("/health/live").status_code, 200)
+            self.assertEqual(client.get("/health/ready").status_code, 503)
+        finally:
+            with connect(self.owner_url) as conn:
+                conn.execute(revoke)
+        self.assertEqual(client.get("/health/ready").status_code, 200)
 
     def test_readiness_rejects_tenant_table_without_forced_rls(self):
         cases = (
