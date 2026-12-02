@@ -63,13 +63,21 @@ def connect(database_url: str):
 
 
 def runtime_ready(conn) -> bool:
+    # Membership lookup is an identity gateway that runs before tenant binding.
     return conn.execute("""
         SELECT coalesce(
             current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
             AND has_table_privilege(to_regclass('auth_sessions'), 'SELECT')
             AND has_table_privilege(to_regclass('memberships'), 'SELECT')
             AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')
-            AND row_security_active(to_regclass('commerce_datasets'))
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class c
+                JOIN pg_attribute a ON a.attrelid = c.oid
+                WHERE c.relnamespace = to_regnamespace(current_schema())
+                  AND c.relkind IN ('r', 'p') AND c.relname <> 'memberships'
+                  AND a.attname = 'tenant_id' AND NOT a.attisdropped
+                  AND (NOT c.relforcerowsecurity OR NOT row_security_active(c.oid))
+            )
             AND NOT EXISTS (
                 SELECT 1 FROM pg_roles
                 WHERE (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb)

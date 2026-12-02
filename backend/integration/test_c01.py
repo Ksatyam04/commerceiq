@@ -175,6 +175,29 @@ class NativeFoundation(unittest.TestCase):
             self.assertEqual(client.get("/health/live").status_code, 200)
             self.assertEqual(client.get("/health/ready").status_code, 503)
 
+    def test_readiness_rejects_tenant_table_without_forced_rls(self):
+        cases = (
+            ("audit_events", "DISABLE ROW LEVEL SECURITY", "ENABLE ROW LEVEL SECURITY"),
+            ("commerce_versions", "NO FORCE ROW LEVEL SECURITY", "FORCE ROW LEVEL SECURITY"),
+        )
+        client = self.browser()
+        self.assertEqual(client.get("/health/ready").status_code, 200)
+        for table, change, restore in cases:
+            with self.subTest(table=table):
+                self.alter_fixture_table(table, change)
+                try:
+                    self.assertEqual(client.get("/health/live").status_code, 200)
+                    self.assertEqual(client.get("/health/ready").status_code, 503)
+                finally:
+                    self.alter_fixture_table(table, restore)
+                self.assertEqual(client.get("/health/ready").status_code, 200)
+
+    def alter_fixture_table(self, table, action):
+        with connect(self.owner_url) as conn:
+            conn.execute(sql.SQL("ALTER TABLE {} {}").format(
+                sql.Identifier(self.schema, table), sql.SQL(action),
+            ))
+
     def test_openapi_matches_shared_identity_operations(self):
         common = json.loads((ROOT / "shared/COMMON_API.yaml").read_text(encoding="utf-8"))
         actual = self.accepted(self.browser().get("/openapi.json"), 200)

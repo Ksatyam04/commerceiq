@@ -13,11 +13,11 @@ python -m scripts.project test
 python -m scripts.project serve
 ```
 
-The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. It reads the baseline receipt and runtime grants in the development schema. Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Press Ctrl+C to stop it.
+The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. The readiness regression changes RLS settings only on tables in that disposable schema. The command reads the baseline receipt and runtime grants in the development schema. Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 when tenant business tables in the application schema lack active or forced RLS. Press Ctrl+C to stop it.
 
 ### C01 empty-database check
 
-Set `COMMERCEIQ_C01_TEST_DATABASE` to the name of a separately provisioned empty database on the same PostgreSQL 17 service. Its name must start with `commerceiq_c01_` and have a suffix of up to 45 lowercase letters, digits or underscores. Both existing roles need `CONNECT`. The migration role also needs permission to create the verification schema.
+Set `COMMERCEIQ_C01_TEST_DATABASE` to the name of a separately provisioned empty database on the same PostgreSQL 17 service. Its name must start with `commerceiq_c01_` and have a suffix of up to 45 lowercase letters, digits or underscores. Both existing roles need `CONNECT`. The migration role also needs `CREATE` on the test database to create the verification schema. Provisioning requires a database administrator because the two configured logins lack `CREATEDB`.
 
 ```powershell
 $env:COMMERCEIQ_C01_TEST_DATABASE = 'commerceiq_c01_verify'

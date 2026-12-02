@@ -23,3 +23,7 @@ Accepted 2026-12-01. The original integration suite could replay the baseline in
 ## ADR C01 — align generated identity and error schemas with the shared API
 
 Accepted 2026-12-02. The generated schemas omitted shared response constraints, including the closed Problem object and its UUID trace ID. Declare the constraints in the runtime OpenAPI schema and explicitly project the two public identity fields before serialization. The contract test reproduced the missing Problem constraint and passed after the fix. This updates the HTTP boundary without a database migration.
+
+## ADR C01 — check forced RLS across tenant business tables
+
+Accepted 2026-12-02. Startup and readiness checked active RLS only on datasets, even though the shared and domain DDL require forced RLS across tenant business tables. The readiness endpoint returned HTTP 200 with RLS disabled on a shared audit table and with forced RLS removed from a domain version table. Inspect tables with a `tenant_id` column in the application schema for active and forced RLS. Keep the membership gateway available to verify identities before tenant binding. The change queries the PostgreSQL catalog and requires no database migration. [C01 verification](reports/verification/c01.md) records the regression results.
