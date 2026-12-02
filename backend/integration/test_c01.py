@@ -176,6 +176,27 @@ class NativeFoundation(unittest.TestCase):
             self.assertEqual(client.get("/health/live").status_code, 200)
             self.assertEqual(client.get("/health/ready").status_code, 503)
 
+    def test_readiness_requires_audit_inserts(self):
+        client, _, _ = self.account()
+        self.assertEqual(client.get("/health/ready").status_code, 200)
+        runtime_role = sql.Identifier(self.runtime_role)
+        tenant_name = f"Synthetic {uuid4().hex}"
+        with self.scoped_connection(self.owner_url) as conn:
+            conn.execute(sql.SQL("REVOKE INSERT ON audit_events FROM {}").format(runtime_role))
+        try:
+            self.assertEqual(client.get("/health/live").status_code, 200)
+            self.denied(client.post(TENANTS, headers=self.headers(client), json={"name": tenant_name}),
+                        500, "DATABASE_ERROR")
+            self.assertEqual(self.accepted(client.get("/api/v1/me"), 200)["memberships"], [])
+            with self.runtime_connection() as conn:
+                self.assertIsNone(conn.execute("SELECT id FROM tenants WHERE name = %s", (tenant_name,)).fetchone())
+            self.assertEqual(client.get("/health/ready").status_code, 503)
+        finally:
+            with self.scoped_connection(self.owner_url) as conn:
+                conn.execute(sql.SQL("GRANT INSERT ON audit_events TO {}").format(runtime_role))
+        self.assertEqual(client.get("/health/ready").status_code, 200)
+        self.tenant(client)
+
     def test_readiness_rejects_runtime_schema_create_privilege(self):
         client = self.browser()
         self.assertEqual(client.get("/health/ready").status_code, 200)

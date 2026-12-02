@@ -13,7 +13,7 @@ python -m scripts.project test
 python -m scripts.project serve
 ```
 
-The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. The readiness regressions change privileges, RLS settings and policies only in that disposable schema. The command reads the baseline receipt and runtime grants in the development schema. Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 if the runtime role can create objects in the application schema, tenant business tables lack active and forced RLS, or their runtime policy differs from the tenant isolation contract. Press Ctrl+C to stop the API.
+The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. The readiness regressions change privileges, RLS settings and policies only in that disposable schema. The command reads the baseline receipt and runtime grants in the development schema. Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 if the runtime role lacks `INSERT` on `audit_events`, can create objects in the application schema, or encounters missing or weakened tenant isolation policies or RLS. Press Ctrl+C to stop the API.
 
 ### C01 empty-database check
 

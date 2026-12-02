@@ -35,3 +35,7 @@ Accepted 2026-12-02. Active and forced RLS flags remained set when the tenant po
 ## ADR C01 — require the runtime role to lack schema CREATE
 
 Accepted 2026-12-02. Readiness returned HTTP 200 after the fixture granted the runtime role `CREATE` on the application schema. That grant lets the role own new objects in the schema and conflicts with the separation of migration and runtime privileges. Use PostgreSQL's effective schema privilege check in the existing startup and readiness query. The configured development roles already satisfy the check, so no migration is required. [C01 verification](reports/verification/c01.md) records the before-and-after result.
+
+## ADR C01 — require the audit write grant at readiness
+
+Accepted 2026-12-02. The C01 grant migration gives the runtime role `INSERT` on `audit_events` because tenant creation, membership changes and dataset writes record their audit events in the same transaction. Readiness returned HTTP 200 after the disposable fixture revoked that grant, even though tenant creation rolled back. Check the effective table grant during startup and readiness. The development role already holds the grant from migration 001. [C01 verification](reports/verification/c01.md) records the regression and recovery.

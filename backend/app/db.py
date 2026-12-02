@@ -74,6 +74,7 @@ def runtime_ready(conn) -> bool:
             AND has_table_privilege(to_regclass('auth_sessions'), 'SELECT')
             AND has_table_privilege(to_regclass('memberships'), 'SELECT')
             AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')
+            AND has_table_privilege(to_regclass('audit_events'), 'INSERT')
             AND NOT EXISTS (
                 SELECT 1 FROM pg_class c
                 JOIN pg_attribute a ON a.attrelid = c.oid
