@@ -39,10 +39,24 @@ def document_http_contract(app):
     }
     components["schemas"]["Problem"] = {
         "type": "object",
+        "additionalProperties": False,
         "required": ["type", "title", "status", "detail", "code", "trace_id"],
         "properties": {
-            key: {"type": "integer" if key == "status" else "string"}
-            for key in ("type", "title", "status", "detail", "code", "trace_id")
+            "type": {"type": "string"},
+            "title": {"type": "string"},
+            "status": {"type": "integer"},
+            "detail": {"type": "string"},
+            "code": {"type": "string"},
+            "trace_id": {"type": "string", "format": "uuid"},
+            "errors": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"field": {"type": "string"}, "message": {"type": "string"}},
+                    "required": ["field", "message"],
+                },
+            },
         },
     }
     schema["security"] = [{"SessionCookie": []}]

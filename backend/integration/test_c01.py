@@ -15,6 +15,7 @@ from psycopg import Error, errors, sql
 
 from backend.app.auth import PREAUTH_COOKIE, SESSION_COOKIE, digest
 from backend.app.db import ROOT, Settings, bind_tenant, connect, native_endpoint
+from backend.app.http_contract import Dataset
 from backend.app.main import create_app
 from backend.app.migrations import apply_baseline, baseline_record, matches_baseline, target
 
@@ -94,11 +95,7 @@ class NativeFoundation(unittest.TestCase):
         return self.accepted(client.post(f"{TENANTS}/{tenant}/datasets", headers=self.headers(client, key or uuid4().hex),
                                          json=DATASET), 201)
 
-    def test_migration_receipt_and_clean_replay(self):
-        test_database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE")
-        if test_database is not None:
-            self.verify_empty_database_replay(test_database)
-
+    def test_migration_receipt_and_clean_schema_replay(self):
         with connect(self.owner_url) as conn:
             original = baseline_record(conn, "public")
             self.assertTrue(matches_baseline(original))
@@ -107,22 +104,18 @@ class NativeFoundation(unittest.TestCase):
             self.assertTrue(matches_baseline(baseline_record(conn, self.schema)))
             self.assertLess(original["applied_at"], baseline_record(conn, self.schema)["applied_at"])
             self.assert_migrated_catalog(conn, self.schema)
-        with connect(self.settings.database_url) as conn:
-            privileges = conn.execute("""
-                SELECT row_security_active('public.commerce_datasets') AS rls,
-                       has_column_privilege('public.commerce_datasets', 'tenant_id', 'INSERT') AS dataset_write,
-                       has_column_privilege('public.commerce_datasets', 'current_version_id', 'UPDATE') AS publish
-            """).fetchone()
-            self.assertEqual(privileges, {"rls": True, "dataset_write": True, "publish": False})
+        self.assert_runtime_grants(self.settings.database_url, "public")
+        self.assert_runtime_grants(self.settings.database_url, self.schema)
         client = self.browser()
         self.assertEqual(self.accepted(client.get("/health/live"), 200), {"status": "ok"})
         self.assertEqual(self.accepted(client.get("/health/ready"), 200), {"status": "ok"})
         print(f"PostgreSQL {version}. Baseline receipt {original['applied_at'].isoformat()}. "
               "Disposable schema replay created 26 application tables, 21 with forced RLS.")
-        if test_database is None:
-            print("Separate empty-database replay was not requested.")
 
-    def verify_empty_database_replay(self, database):
+    def test_separate_empty_database_replay(self):
+        database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE")
+        if database is None:
+            self.skipTest("C01 empty-database gate requires COMMERCEIQ_C01_TEST_DATABASE.")
         owner_url = urlsplit(self.owner_url)._replace(path="/" + database).geturl()
         runtime_url = urlsplit(self.settings.database_url)._replace(path="/" + database).geturl()
         try:
@@ -150,12 +143,25 @@ class NativeFoundation(unittest.TestCase):
         with connect(owner_url) as conn:
             self.assertTrue(matches_baseline(baseline_record(conn, schema)))
             self.assert_migrated_catalog(conn, schema)
+        self.assert_runtime_grants(runtime_url, schema)
         print("Separate empty PostgreSQL 17 database replay applied shared/core.sql, schema.sql and "
-              "migrations/001_c01_runtime.sql. Verified 26 application tables, 21 with forced RLS.")
+              "migrations/001_c01_runtime.sql. Verified 26 application tables, 21 with forced RLS, "
+              "and restricted runtime grants.")
+
+    def assert_runtime_grants(self, url, schema):
+        with connect(url) as conn:
+            dataset = sql.Identifier(schema, "commerce_datasets").as_string(conn)
+            privileges = conn.execute("""
+                SELECT row_security_active(%s) AS rls,
+                       has_column_privilege(%s, 'tenant_id', 'INSERT') AS dataset_write,
+                       has_column_privilege(%s, 'current_version_id', 'UPDATE') AS publish
+            """, (dataset, dataset, dataset)).fetchone()
+            self.assertEqual(privileges, {"rls": True, "dataset_write": True, "publish": False})
 
     def assert_migrated_catalog(self, conn, schema):
         catalog = conn.execute("""
-            SELECT count(*) AS tables, count(*) FILTER (WHERE c.relforcerowsecurity) AS forced_rls,
+            SELECT count(*) AS tables,
+                   count(*) FILTER (WHERE c.relrowsecurity AND c.relforcerowsecurity) AS forced_rls,
                    count(*) FILTER (WHERE pg_get_userbyid(c.relowner) = current_user) AS migration_owned
             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = %s AND c.relkind = 'r'
@@ -173,6 +179,16 @@ class NativeFoundation(unittest.TestCase):
         common = json.loads((ROOT / "shared/COMMON_API.yaml").read_text(encoding="utf-8"))
         actual = self.accepted(self.browser().get("/openapi.json"), 200)
         parameters = common["components"]["parameters"]
+        for name in ("User", "Membership", "Identity", "CsrfToken", "Tenant", "Problem"):
+            with self.subTest(schema=name):
+                expected = common["components"]["schemas"][name]
+                declared = actual["components"]["schemas"][name]
+                self.assertEqual(declared["additionalProperties"], expected["additionalProperties"])
+                self.assertEqual(set(declared["required"]), set(expected["required"]))
+                self.assertEqual(set(declared["properties"]), set(expected["properties"]))
+                for field, constraints in expected["properties"].items():
+                    for key, value in constraints.items():
+                        self.assertEqual(declared["properties"][field][key], value)
         for path, operations in common["paths"].items():
             if path not in ("/api/v1/me", TENANTS) and not path.startswith(AUTH + "/") and "/memberships" not in path:
                 continue
@@ -184,6 +200,8 @@ class NativeFoundation(unittest.TestCase):
                     self.assertEqual(operation["operationId"], expected["operationId"])
                     self.assertEqual(operation.get("x-roles"), expected.get("x-roles"))
                     self.assertTrue(set(expected["responses"]).issubset(operation["responses"]))
+                    problem = operation["responses"]["default"]["content"]["application/problem+json"]
+                    self.assertEqual(problem["schema"], {"$ref": "#/components/schemas/Problem"})
                     declared = {(p["name"], p["in"]): p for p in operation.get("parameters", [])}
                     for item in expected.get("parameters", []):
                         parameter = parameters[item["$ref"].rsplit("/", 1)[1]]
@@ -204,6 +222,7 @@ class NativeFoundation(unittest.TestCase):
         anonymous.cookies.set(PREAUTH_COOKIE, client.cookies.get(PREAUTH_COOKIE))
         registration = client.post(AUTH + "/register", headers=headers, json=credentials)
         user = self.accepted(registration, 201)["user"]
+        self.assertEqual(set(user), {"id", "email"})
         cookie_header = next(entry for entry in registration.headers.get_list("set-cookie") if entry.startswith(SESSION_COOKIE))
         self.assertIn("HttpOnly", cookie_header)
         self.assertIn("SameSite=lax", cookie_header)
@@ -223,7 +242,8 @@ class NativeFoundation(unittest.TestCase):
         bad_origin = {**old_headers, "Origin": ORIGIN.replace("8102", "9999")}
         self.denied(client.post(TENANTS, headers=bad_origin, json={"name": "Synthetic"}), 403, "CSRF_INVALID")
         self.denied(client.post(TENANTS, headers={"Origin": ORIGIN}, json={"name": "Synthetic"}), 403, "CSRF_INVALID")
-        self.accepted(client.post(AUTH + "/login", headers=old_headers, json=credentials), 200)
+        self.assertEqual(self.accepted(client.post(AUTH + "/login", headers=old_headers, json=credentials), 200)["user"],
+                         user)
         self.assertFalse(old_session == client.cookies.get(SESSION_COOKIE))
         anonymous.cookies.set(SESSION_COOKIE, old_session)
         self.denied(anonymous.get("/api/v1/me"), 401, "AUTH_REQUIRED")
@@ -337,3 +357,40 @@ class NativeFoundation(unittest.TestCase):
                 WHERE tenant_id = %s AND active AND role = 'owner'
             """, (tenant,)).fetchone()
         self.assertEqual(owners["active_owners"], 1)
+
+    def test_concurrent_dataset_retry_stores_one_mutation(self):
+        owner, user, credentials = self.account()
+        second_session = self.browser()
+        self.accepted(second_session.post(AUTH + "/login", headers=self.headers(second_session),
+                                          json=credentials), 200)
+        tenant = self.tenant(owner)
+        path = f"{TENANTS}/{tenant}/datasets"
+        key = uuid4().hex
+        barrier = Barrier(2, timeout=5)
+
+        def submit(client):
+            headers = self.headers(client, key)
+            barrier.wait()
+            return client.post(path, headers=headers, json=DATASET)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(submit, owner)
+            second = pool.submit(submit, second_session)
+            dataset = self.accepted(first.result(timeout=10), 201)
+            self.assertEqual(self.accepted(second.result(timeout=10), 201), dataset)
+
+        with self.scoped_connection(self.owner_url) as conn:
+            bind_tenant(conn, UUID(tenant))
+            self.assertEqual(conn.execute("SELECT id FROM commerce_datasets").fetchall(),
+                             [{"id": UUID(dataset["id"])}])
+            receipts = conn.execute("""
+                SELECT principal_id, response_status, response_body
+                FROM idempotency_records WHERE operation = 'dataset.create' AND key = %s
+            """, (key,)).fetchall()
+            self.assertEqual(len(receipts), 1)
+            receipt = receipts[0]
+            self.assertEqual(receipt["principal_id"], UUID(user["id"]))
+            self.assertEqual(receipt["response_status"], 201)
+            self.assertEqual(Dataset.model_validate(receipt["response_body"]).model_dump(mode="json"), dataset)
+            events = conn.execute("SELECT resource_id FROM audit_events WHERE action = 'dataset.create'").fetchall()
+            self.assertEqual(events, [{"resource_id": UUID(dataset["id"])}])

@@ -20,6 +20,10 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Output(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class Credentials(Input):
     email: EmailStr = Field(max_length=254)
     password: str = Field(min_length=12, max_length=128, repr=False)
@@ -39,12 +43,12 @@ class MemberChange(Input):
     active: bool = Field(strict=True)
 
 
-class User(BaseModel):
+class User(Output):
     id: UUID
-    email: str
+    email: str = Field(json_schema_extra={"format": "email"})
 
 
-class Membership(BaseModel):
+class Membership(Output):
     tenant_id: UUID
     tenant_name: str
     user_id: UUID
@@ -52,17 +56,17 @@ class Membership(BaseModel):
     active: bool
 
 
-class Identity(BaseModel):
+class Identity(Output):
     user: User
-    memberships: list[Membership]
+    memberships: list[Membership] = Field(max_length=100)
 
 
-class CsrfToken(BaseModel):
-    csrf_token: str
+class CsrfToken(Output):
+    csrf_token: str = Field(min_length=16)
     expires_at: datetime
 
 
-class Tenant(BaseModel):
+class Tenant(Output):
     id: UUID
     name: str
     created_at: datetime
@@ -101,7 +105,7 @@ class DatasetPatch(Input):
         return self
 
 
-class Dataset(BaseModel):
+class Dataset(Output):
     id: UUID
     name: str
     currency: str
@@ -113,12 +117,12 @@ class Dataset(BaseModel):
     created_at: datetime
 
 
-class MemberPage(BaseModel):
+class MemberPage(Output):
     items: list[Membership]
     next_cursor: str | None
 
 
-class DatasetPage(BaseModel):
+class DatasetPage(Output):
     items: list[Dataset]
     next_cursor: UUID | None
 

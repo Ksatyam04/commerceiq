@@ -4,7 +4,7 @@ Commerce data ingestion, versioned quality review, and reproducible analytics.
 
 ## Status
 
-The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, tenant memberships and dataset metadata. Tenant routes enforce active membership and role permissions before binding the tenant to the database transaction. The native integration suite verified two-tenant authorization and migration replay in a disposable schema. The separate empty-database gate requires a provisioned test database and is still pending. The [local runbook](docs/runbooks/local.md) shows how to run both checks.
+The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, tenant memberships and dataset metadata. Tenant routes enforce active membership and role permissions before binding the tenant to the database transaction. The native integration suite verified CSRF, owner/editor/viewer permissions, foreign-ID denial and runtime-role RLS. Its ordered migration replay created 26 application tables in a disposable schema. C01 remains at a checkpoint until an empty test database is provisioned on the existing PostgreSQL service and the separate replay passes. The [local runbook](docs/runbooks/local.md) shows how to run both checks.
 
 C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. The database-backed upload, worker, Parquet build, and publication workflows are pending.
 

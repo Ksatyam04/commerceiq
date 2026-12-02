@@ -19,3 +19,7 @@ Accepted 2026-12-01. The checkpoint's readiness query returned HTTP 200 under th
 ## ADR C01 — verify schema replay and empty-database replay independently
 
 Accepted 2026-12-01. The original integration suite could replay the baseline in a disposable schema inside the populated development database. The C01 acceptance contract requires a separate empty database. Keep the existing authorization fixture and add an explicit empty-database replay using the existing roles and native client. The replay validates the database name and emptiness before creating its verification schema in the migration transaction. This keeps the development baseline and role privileges intact. The PostgreSQL catalog confirmed that the configured roles cannot create the required database, so provisioning remains a prerequisite for the separate replay.
+
+## ADR C01 — align generated identity and error schemas with the shared API
+
+Accepted 2026-12-02. The generated schemas omitted shared response constraints, including the closed Problem object and its UUID trace ID. Declare the constraints in the runtime OpenAPI schema and explicitly project the two public identity fields before serialization. The contract test reproduced the missing Problem constraint and passed after the fix. This updates the HTTP boundary without a database migration.

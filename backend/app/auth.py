@@ -99,7 +99,7 @@ def identity(conn, user):
         ORDER BY m.tenant_id
         LIMIT 100
     """, (user["id"],)).fetchall()
-    return {"user": user, "memberships": memberships}
+    return {"user": {"id": user["id"], "email": user["email"]}, "memberships": memberships}
 
 
 class AuthRateLimit:

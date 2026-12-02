@@ -25,7 +25,7 @@ python -m scripts.project test
 Remove-Item Env:COMMERCEIQ_C01_TEST_DATABASE
 ```
 
-The replay checks the target database identity, then checks for existing application objects before it applies the same ordered DDL and verifies the receipt and table catalog. A missing, inaccessible or populated target fails the check. The suite removes the schema it created and leaves the database available for another run. Project-specific authorization still runs in the separate development verification schema. For the empty-database gate, look for the successful `Separate empty PostgreSQL 17 database replay applied` message.
+The replay checks the target database identity and emptiness before it applies the same ordered DDL and verifies the receipt, table catalog and runtime grants. The suite records a skip when the variable is unset. An invalid, inaccessible or populated target fails the check when supplied. The suite removes the schema it created and leaves the database available for another run. Project-specific authorization runs in the disposable development verification schema. For the empty-database gate, look for the successful `Separate empty PostgreSQL 17 database replay applied` message.
 
 `python -m scripts.project migrate` is the separate migration command. On an empty project schema it installs the baseline and writes its checksummed receipt. With a matching baseline receipt it reapplies the C01 grants. The current development database already has the baseline and grants. The test command leaves its application data intact.
 
