@@ -192,6 +192,40 @@ class NativeFoundation(unittest.TestCase):
                     self.alter_fixture_table(table, restore)
                 self.assertEqual(client.get("/health/ready").status_code, 200)
 
+    def test_readiness_rejects_tenant_policy_drift(self):
+        table = "commerce_datasets"
+        tenant_policy = "tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid"
+        restore_policy = (
+            f"CREATE POLICY tenant_isolation ON {table} USING ({tenant_policy}) WITH CHECK ({tenant_policy})"
+        )
+        cases = (
+            (f"DROP POLICY tenant_isolation ON {table}", restore_policy),
+            (f"ALTER POLICY tenant_isolation ON {table} WITH CHECK (true)",
+             f"ALTER POLICY tenant_isolation ON {table} WITH CHECK ({tenant_policy})"),
+            (f"CREATE POLICY fixture_permissive ON {table} FOR SELECT USING (true)",
+             f"DROP POLICY fixture_permissive ON {table}"),
+        )
+        client = self.browser()
+        for change, restore in cases:
+            with self.subTest(change=change):
+                self.change_fixture_policy(change)
+                try:
+                    self.assertEqual(client.get("/health/live").status_code, 200)
+                    self.assertEqual(client.get("/health/ready").status_code, 503)
+                finally:
+                    self.change_fixture_policy(restore)
+                self.assertEqual(client.get("/health/ready").status_code, 200)
+
+        self.change_fixture_policy(f"CREATE POLICY fixture_restrictive ON {table} AS RESTRICTIVE USING (true)")
+        try:
+            self.assertEqual(client.get("/health/ready").status_code, 200)
+        finally:
+            self.change_fixture_policy(f"DROP POLICY fixture_restrictive ON {table}")
+
+    def change_fixture_policy(self, statement):
+        with self.scoped_connection(self.owner_url) as conn:
+            conn.execute(statement)
+
     def alter_fixture_table(self, table, action):
         with connect(self.owner_url) as conn:
             conn.execute(sql.SQL("ALTER TABLE {} {}").format(

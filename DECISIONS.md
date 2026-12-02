@@ -27,3 +27,7 @@ Accepted 2026-12-02. The generated schemas omitted shared response constraints, 
 ## ADR C01 — check forced RLS across tenant business tables
 
 Accepted 2026-12-02. Startup and readiness checked active RLS only on datasets, even though the shared and domain DDL require forced RLS across tenant business tables. The readiness endpoint returned HTTP 200 with RLS disabled on a shared audit table and with forced RLS removed from a domain version table. Inspect tables with a `tenant_id` column in the application schema for active and forced RLS. Keep the membership gateway available to verify identities before tenant binding. The change queries the PostgreSQL catalog and requires no database migration. [C01 verification](reports/verification/c01.md) records the regression results.
+
+## ADR C01 — verify the tenant policy at startup and readiness
+
+Accepted 2026-12-02. Active and forced RLS flags remained set when the tenant policy was removed, its write predicate was broadened, or a new permissive read policy widened access. Startup and readiness now inspect the PostgreSQL 17 policy catalog for the shared tenant predicate on reads and writes. Applicable permissive policies combine with OR, so the runtime role must have exactly one such policy. Restrictive policies can still narrow access. The check compares the PostgreSQL 17 catalog expressions to the predicates installed by the shared and domain baseline. The baseline and grants are unchanged. [C01 verification](reports/verification/c01.md) records the HTTP results from the disposable fixture.

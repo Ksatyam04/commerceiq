@@ -12,6 +12,9 @@ from psycopg.rows import dict_row
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# PostgreSQL 17's pg_get_expr rendition of the shared and domain RLS predicate.
+TENANT_POLICY_EXPRESSION = "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+
 
 def local_settings() -> dict[str, str]:
     path = ROOT / ".env.local"
@@ -76,7 +79,23 @@ def runtime_ready(conn) -> bool:
                 WHERE c.relnamespace = to_regnamespace(current_schema())
                   AND c.relkind IN ('r', 'p') AND c.relname <> 'memberships'
                   AND a.attname = 'tenant_id' AND NOT a.attisdropped
-                  AND (NOT c.relforcerowsecurity OR NOT row_security_active(c.oid))
+                  AND (
+                    NOT c.relforcerowsecurity OR NOT row_security_active(c.oid)
+                    OR EXISTS (
+                        SELECT 1 FROM pg_policy p
+                        WHERE p.polrelid = c.oid AND p.polpermissive
+                          AND EXISTS (
+                              SELECT 1 FROM unnest(p.polroles) AS roles(role_oid)
+                              WHERE role_oid = 0 OR pg_has_role(NULLIF(role_oid, 0), 'USAGE')
+                          )
+                        -- Applicable permissive policies combine with OR.
+                        HAVING count(*) <> 1 OR count(*) FILTER (
+                            WHERE p.polname = 'tenant_isolation' AND p.polcmd = '*'
+                              AND pg_get_expr(p.polqual, p.polrelid) = %s
+                              AND pg_get_expr(p.polwithcheck, p.polrelid) = %s
+                        ) <> 1
+                    )
+                  )
             )
             AND NOT EXISTS (
                 SELECT 1 FROM pg_roles
@@ -90,7 +109,7 @@ def runtime_ready(conn) -> bool:
                   AND pg_has_role(relowner, 'MEMBER')
             ), false
         ) AS ready
-    """).fetchone()["ready"]
+    """, (TENANT_POLICY_EXPRESSION, TENANT_POLICY_EXPRESSION)).fetchone()["ready"]
 
 
 def bind_tenant(conn, tenant_id: UUID) -> None:
