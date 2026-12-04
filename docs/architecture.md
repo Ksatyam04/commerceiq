@@ -4,6 +4,8 @@
 
 The FastAPI service owns registration, login, logout, CSRF issuance, current identity, tenant creation, membership management, and dataset metadata. Cookies contain opaque session tokens. PostgreSQL stores Argon2id password hashes and token digests. Mutations check the exact origin and CSRF token. Anonymous CSRF grants are short-lived and single-use. Login rotates the session and logout revokes it.
 
+API startup and readiness check the runtime role's required table and column privileges from migration 001. Registration requires inserts into both `users` and `auth_sessions` in one transaction. If session creation fails, the user insert rolls back. The anonymous CSRF token is consumed separately and a retry needs a fresh token. Session rotation and logout require updates to `auth_sessions.revoked_at`. Single-use anonymous CSRF tokens require updates to `preauth_csrf.consumed_at`.
+
 A tenant transaction verifies active membership before binding the tenant for RLS. Owners manage memberships, owners and editors create and edit dataset metadata, and viewers can read. Foreign tenant resources return 404. Membership changes serialize per tenant to preserve the last active owner. Dataset edits compare the expected revision. Dataset creation and membership changes serialize identical idempotency scopes with a transaction-scoped advisory lock. Each stores its receipt with the mutation and audit event in one transaction. The receipt expires after one day.
 
 Tenant creation also writes its audit event in the same transaction as the tenant and owner membership. Startup and readiness require `INSERT` on `audit_events`. A failed audit insert rolls back the tenant and membership together.
@@ -12,7 +14,17 @@ Startup and readiness verify the runtime role's effective column grants for crea
 
 `shared/core.sql` creates identity and operational tables. `schema.sql` adds CommerceIQ metadata tables with tenant-qualified foreign keys. `migrations/001_c01_runtime.sql` grants the C01 API's database permissions to the separate runtime role. API startup and readiness require PostgreSQL 17, a restricted runtime role without `CREATE` on the application schema, and active, forced RLS on tables with a `tenant_id` column in that schema. They verify that the runtime role has a single applicable permissive policy and that it binds both reads and writes to the transaction's tenant. Restrictive policies can narrow access further. Membership lookup runs through the identity gateway before tenant binding, so `memberships` is exempt from the RLS check. The [C01 verification report](../reports/verification/c01.md) records the test cases and observed permissions.
 
-Membership has one row per `(tenant_id, user_id)`. A dataset is one row keyed by its UUID and has a unique `(tenant_id, id)` pair for references from other tenant tables. Its creator references the tenant's membership pair. Its nullable publication pointer references a version by tenant, dataset and version ID, so the relationship requires both tenant and dataset ownership. PostgreSQL stores this transactional metadata. The planned analytical grain is one source row in immutable Parquet queried through DuckDB.
+Membership has one row per `(tenant_id, user_id)`. It keeps roles with the tenant membership and account details with the user. A dataset is one row keyed by its UUID and has a unique `(tenant_id, id)` pair for references from other tenant tables. Its required creator references the tenant's membership pair. Its nullable publication pointer references a version by tenant, dataset and version ID, so the relationship requires both tenant and dataset ownership. PostgreSQL stores this transactional metadata. The planned analytical grain is one source row in immutable Parquet queried through DuckDB.
+
+```mermaid
+erDiagram
+    tenants ||--o{ memberships : scopes
+    users ||--o{ memberships : has
+    tenants ||--o{ commerce_datasets : owns
+    memberships ||--o{ commerce_datasets : creates
+    commerce_datasets ||--o{ commerce_versions : contains
+    commerce_versions |o--o| commerce_datasets : current_version
+```
 
 ## Implemented offline path
 
@@ -32,6 +44,14 @@ The fact grain is one source row keyed by `(upload_id, sheet_name, source_row_nu
 Quantity and price use `DECIMAL(18,4)` and `DECIMAL(18,6)`. The parser rejects overflow and excess nonzero fractional digits. Signed amounts use ten fractional digits throughout calculation. When adapting a Decimal to an API field, serialize it with `format(amount, "f")`.
 
 Non-merchandise and declared adjustments are excluded before sign classification. Unrecognized transaction types, contradictory cancellation signs, zero quantity, negative prices and invalid dates have explicit findings. Every row belongs to exactly one of the sale, return, excluded, and unparseable buckets. The signed raw total equals the sum of sales, signed returns, and parseable exclusions. Rows whose amount could not be parsed remain in the row counts with no assigned amount.
+
+## Frontend components
+
+The React/TypeScript dataset settings panel takes a typed data source. Its read result distinguishes an empty selection from an HTTP problem or disconnection. Its rename request uses the same `name` and `expected_revision` fields as the C01 metadata API. A stale revision or unconfirmed write requires a fresh read before explicit resubmission. Field errors preserve input and link to the field from a focused summary. A 401, 403, or 404 clears the dataset display and draft and offers generic list recovery.
+
+A live caller will supply a tenant-scoped source and server-authorized capabilities. Keep the source stable for the selected resource and key the settings component by tenant and resource identity so a switch discards local state and aborts outstanding operations. Cookie, CSRF and role authorization belong to the future request adapter and the existing server. The planned analytics contract supplies day buckets to the net sales component. Chart geometry is approximate, while the table displays and sorts exact decimal strings. Empty selections and filters show their own states.
+
+The Vite development fixture page injects original synthetic responses. The production build emits reusable components and CSS from `frontend/src/index.ts` and excludes the fixture entry point. No frontend persistence or live analytics are claimed by C09.
 
 ## Planned persisted path
 

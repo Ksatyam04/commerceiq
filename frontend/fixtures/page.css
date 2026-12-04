@@ -1,0 +1,20 @@
+:root { color-scheme: light; background: #f8fafc; color: #0f172a; font: 1rem/1.5 "Segoe UI", system-ui, sans-serif; }
+body { margin: 0; }
+.frame { box-sizing: border-box; width: min(100%, 1584px); margin-inline: auto; padding-inline: clamp(16px, 3vw, 48px); }
+.masthead { background: #0f172a; color: #fff; padding-block: 16px; font-weight: 700; }
+.page-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 16px 32px; align-items: end; margin-block: 24px; }
+.page-heading h1 { margin: 0; font-size: 1.75rem; }
+.page-heading p { margin: 4px 0 0; color: #475569; }
+.scenario { display: grid; gap: 4px; font-size: .875rem; font-weight: 600; }
+.scenario select { font: inherit; min-height: 44px; padding: 6px 12px; color: #0f172a; background: #fff; border: 1px solid #475569; border-radius: 6px; }
+.scenario select:focus-visible, .skip:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 3px; }
+.workbench { display: grid; grid-template-columns: minmax(0, 42rem); align-items: start; gap: 24px; padding-bottom: 32px; }
+.workbench.with-chart { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.skip { position: absolute; left: 16px; top: 8px; padding: 8px 12px; background: white; color: #1e40af; }
+.skip:not(:focus) { clip-path: inset(50%); }
+@media (max-width: 51rem) {
+  .workbench.with-chart { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 30rem) {
+  .scenario { width: 100%; }
+}

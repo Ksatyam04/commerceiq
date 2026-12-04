@@ -113,9 +113,8 @@ class NativeFoundation(unittest.TestCase):
               "Disposable schema replay created 26 application tables, 21 with forced RLS.")
 
     def test_separate_empty_database_replay(self):
-        database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE")
-        if database is None:
-            self.skipTest("C01 empty-database gate requires COMMERCEIQ_C01_TEST_DATABASE.")
+        database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE", "")
+        self.assertTrue(database, "Set COMMERCEIQ_C01_TEST_DATABASE to a provisioned empty C01 test database.")
         owner_url = urlsplit(self.owner_url)._replace(path="/" + database).geturl()
         runtime_url = urlsplit(self.settings.database_url)._replace(path="/" + database).geturl()
         try:
@@ -196,6 +195,55 @@ class NativeFoundation(unittest.TestCase):
                 conn.execute(sql.SQL("GRANT INSERT ON audit_events TO {}").format(runtime_role))
         self.assertEqual(client.get("/health/ready").status_code, 200)
         self.tenant(client)
+
+    def test_readiness_requires_session_revocation_and_preauth_consumption(self):
+        client, _, _ = self.account()
+        logout_headers = self.headers(client)
+        anonymous = self.browser()
+        register_headers = self.headers(anonymous)
+        credentials = {"email": f"c01-{uuid4().hex}@example.com", "password": secrets.token_urlsafe(24)}
+        cases = (
+            ("auth_sessions", "revoked_at", client, AUTH + "/logout", logout_headers, None, 204),
+            ("preauth_csrf", "consumed_at", anonymous, AUTH + "/register", register_headers, credentials, 201),
+        )
+        for table, column, browser, path, headers, payload, success in cases:
+            with self.subTest(table=table):
+                identifiers = tuple(map(sql.Identifier, (column, table, self.runtime_role)))
+                with self.scoped_connection(self.owner_url) as conn:
+                    conn.execute(sql.SQL("REVOKE UPDATE ({}) ON {} FROM {}").format(*identifiers))
+                try:
+                    self.denied(browser.post(path, headers=headers, json=payload), 500, "DATABASE_ERROR")
+                    self.assertEqual(browser.get("/health/live").status_code, 200)
+                    self.assertEqual(browser.get("/health/ready").status_code, 503)
+                finally:
+                    with self.scoped_connection(self.owner_url) as conn:
+                        conn.execute(sql.SQL("GRANT UPDATE ({}) ON {} TO {}").format(*identifiers))
+                self.assertEqual(browser.get("/health/ready").status_code, 200)
+                self.accepted(browser.post(path, headers=headers, json=payload), success)
+
+    def test_readiness_requires_registration_inserts(self):
+        role = sql.Identifier(self.runtime_role)
+        for table in ("users", "auth_sessions"):
+            with self.subTest(table=table):
+                client = self.browser()
+                headers = self.headers(client)
+                credentials = {
+                    "email": f"c01-{uuid4().hex}@example.com",
+                    "password": secrets.token_urlsafe(24),
+                }
+                with self.scoped_connection(self.owner_url) as conn:
+                    conn.execute(sql.SQL("REVOKE INSERT ON {} FROM {}").format(sql.Identifier(table), role))
+                try:
+                    self.denied(client.post(AUTH + "/register", headers=headers, json=credentials),
+                                500, "DATABASE_ERROR")
+                    self.assertEqual(client.get("/health/live").status_code, 200)
+                    self.assertEqual(client.get("/health/ready").status_code, 503)
+                finally:
+                    with self.scoped_connection(self.owner_url) as conn:
+                        conn.execute(sql.SQL("GRANT INSERT ON {} TO {}").format(sql.Identifier(table), role))
+                self.assertEqual(client.get("/health/ready").status_code, 200)
+                # Retrying the same email verifies that failure to insert the session rolled back the user.
+                self.accepted(client.post(AUTH + "/register", headers=self.headers(client), json=credentials), 201)
 
     def test_readiness_checks_dataset_write_permissions(self):
         cases = (

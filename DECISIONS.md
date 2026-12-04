@@ -43,3 +43,13 @@ Accepted 2026-12-02. The C01 grant migration gives the runtime role `INSERT` on 
 ## ADR C01 — verify dataset write grants at readiness
 
 Accepted 2026-12-02. Readiness returned HTTP 200 after the fixture removed grants required to create datasets and increment revisions. It also reported healthy after the role gained direct update permission on the publication pointer. Verify the effective column privileges required by migration 001 and deny direct pointer inserts and updates while the C01 API serves dataset metadata. The existing development grants satisfy this check. [C01 verification](reports/verification/c01.md) records the regression and restoration.
+
+## ADR C01 — require identity writes and explicit migration evidence
+
+Accepted 2026-12-03. The readiness endpoint reported healthy while removing either of two runtime column grants caused a required identity mutation to fail. Check the effective `UPDATE` grants for session revocation and preauth CSRF consumption at startup and readiness. Migration 001 already grants both columns.
+
+The full native test command previously exited successfully when no separate empty test database was configured. Require the database test to fail explicitly in that case so a successful command provides evidence for both C01 gates. Authorization remains independently runnable against synthetic tenants in a disposable schema. [C01 verification](reports/verification/c01.md) records the observed results.
+
+## ADR C01 — require registration and tenant operation grants at readiness
+
+The pending registration regression reproduced a mismatch. Removing `INSERT` on `users` caused registration to return HTTP 500 while readiness still returned HTTP 200. Check the effective C01 API table and column grants at startup and readiness, including user and session inserts, using the permissions already defined by migration 001. The registration test revokes each insert in turn and retries the same email after restoring the grant to verify that a failed session insert leaves no partial account. [C01 verification](reports/verification/c01.md) records the results.

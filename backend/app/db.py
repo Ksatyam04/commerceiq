@@ -71,10 +71,25 @@ def runtime_ready(conn) -> bool:
         SELECT coalesce(
             current_setting('server_version_num')::integer BETWEEN 170000 AND 179999
             AND NOT has_schema_privilege(current_schema(), 'CREATE')
-            AND has_table_privilege(to_regclass('auth_sessions'), 'SELECT')
-            AND has_table_privilege(to_regclass('memberships'), 'SELECT')
-            AND has_table_privilege(to_regclass('commerce_datasets'), 'SELECT')
-            AND has_table_privilege(to_regclass('audit_events'), 'INSERT')
+            AND NOT EXISTS (
+                -- Effective table grants used by the API and its dataset pointer trigger.
+                SELECT 1 FROM (VALUES
+                    ('tenants', 'SELECT'), ('tenants', 'INSERT'),
+                    ('users', 'SELECT'), ('users', 'INSERT'),
+                    ('memberships', 'SELECT'), ('memberships', 'INSERT'),
+                    ('auth_sessions', 'SELECT'), ('auth_sessions', 'INSERT'),
+                    ('preauth_csrf', 'SELECT'), ('preauth_csrf', 'INSERT'), ('preauth_csrf', 'DELETE'),
+                    ('idempotency_records', 'SELECT'), ('idempotency_records', 'INSERT'),
+                    ('idempotency_records', 'DELETE'), ('audit_events', 'INSERT'),
+                    ('commerce_datasets', 'SELECT'), ('commerce_versions', 'SELECT'),
+                    ('commerce_quality_findings', 'SELECT'), ('commerce_quality_reviews', 'SELECT')
+                ) AS required(relation_name, privilege)
+                WHERE has_table_privilege(to_regclass(relation_name), privilege) IS DISTINCT FROM true
+            )
+            AND has_column_privilege(to_regclass('auth_sessions'), 'revoked_at', 'UPDATE')
+            AND has_column_privilege(to_regclass('preauth_csrf'), 'consumed_at', 'UPDATE')
+            AND has_column_privilege(to_regclass('memberships'), 'role', 'UPDATE')
+            AND has_column_privilege(to_regclass('memberships'), 'active', 'UPDATE')
             AND NOT EXISTS (
                 -- Match the dataset metadata write boundary in migration 001.
                 SELECT 1 FROM (VALUES

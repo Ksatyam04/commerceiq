@@ -1,9 +1,9 @@
 # Latest local verification
 
-Recorded 2026-12-02T17:27:33+00:00 for C01.
-Task acceptance status incomplete.
+Recorded 2026-12-04T20:20:06+00:00 for C09.
+Task acceptance status complete.
 
 | Check | Exit code |
 |---|---:|
-| project-test | 0 |
-| backend-unit | 0 |
+| frontend-test | 0 |
+| frontend-build | 0 |
