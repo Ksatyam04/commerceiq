@@ -113,7 +113,7 @@ class NativeFoundation(unittest.TestCase):
               "Disposable schema replay created 26 application tables, 21 with forced RLS.")
 
     def test_separate_empty_database_replay(self):
-        database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE", "")
+        database = os.environ.get("COMMERCEIQ_C01_TEST_DATABASE", "commerceiq_c01_verify")
         self.assertTrue(database, "Set COMMERCEIQ_C01_TEST_DATABASE to a provisioned empty C01 test database.")
         owner_url = urlsplit(self.owner_url)._replace(path="/" + database).geturl()
         runtime_url = urlsplit(self.settings.database_url)._replace(path="/" + database).geturl()

@@ -19,12 +19,10 @@ Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API
 
 ### C01 empty-database check
 
-Set `COMMERCEIQ_C01_TEST_DATABASE` to the name of a separately provisioned empty database on the same PostgreSQL 17 service. Its name must start with `commerceiq_c01_` and have a suffix of up to 45 lowercase letters, digits or underscores. Both existing roles need `CONNECT`. The migration role also needs `CREATE` on the test database to create the verification schema. Provisioning requires a database administrator because the two configured logins lack `CREATEDB`.
+The test suite defaults to the separately provisioned empty `commerceiq_c01_verify` database. Set `COMMERCEIQ_C01_TEST_DATABASE` to select another empty verification database on the same PostgreSQL 17 service. Its name must start with `commerceiq_c01_` and have a suffix of up to 45 lowercase letters, digits or underscores. Both existing roles need `CONNECT`. The migration role also needs `CREATE` on the test database to create the verification schema. Provisioning requires a database administrator because the two configured logins lack `CREATEDB`.
 
 ```powershell
-$env:COMMERCEIQ_C01_TEST_DATABASE = 'commerceiq_c01_verify'
 python -m scripts.project test
-Remove-Item Env:COMMERCEIQ_C01_TEST_DATABASE
 ```
 
 The replay checks the target database identity and emptiness before it applies the same ordered DDL and verifies the receipt, table catalog and runtime grants. A missing, invalid, inaccessible or populated target fails the test command. The suite removes the schema it created and leaves the database available for another run. For the empty-database gate, look for the successful `Separate empty PostgreSQL 17 database replay applied` message.

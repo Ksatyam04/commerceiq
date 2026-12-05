@@ -6,7 +6,7 @@ Commerce data ingestion, versioned quality review, and reproducible analytics.
 
 The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, tenant memberships and dataset metadata. Tenant routes verify active membership and role permissions before binding the tenant to the database transaction. Startup and readiness check forced row-level security and the runtime grants for registration, sessions, CSRF, tenant and membership changes, audit, idempotency and dataset metadata. The runtime role is denied direct publication-pointer writes. The native integration suite verified CSRF, owner/editor/viewer permissions, foreign-ID denial and runtime-role RLS. Its ordered migration replay created 26 application tables in a disposable schema.
 
-C01 remains at a checkpoint. The full integration command fails the replay check until a database administrator provisions a separate empty CommerceIQ test database on the existing service. The [local runbook](docs/runbooks/local.md) shows how to run the full command and the independent authorization checks.
+C01 is verified on PostgreSQL 17.12. All 15 native integration tests passed, including the migration replay in a separate empty database with both restricted project roles. The [local runbook](docs/runbooks/local.md) documents how to reproduce the checks.
 
 C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. The database-backed upload, worker, Parquet build, and publication workflows are pending.
 
