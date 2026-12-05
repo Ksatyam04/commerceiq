@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5102 --strictPort",
     "test": "node --test tests/components.test.mjs",
+    "test:ingestion": "npm run build && node --test tests/ingestion.test.mjs",
     "build": "tsc && vite build"
   },
   "dependencies": {

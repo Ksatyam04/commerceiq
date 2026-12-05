@@ -144,3 +144,23 @@ def runtime_ready(conn) -> bool:
 
 def bind_tenant(conn, tenant_id: UUID) -> None:
     conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(tenant_id),))
+
+
+def ingestion_ready(conn) -> bool:
+    return conn.execute("""
+        SELECT NOT EXISTS (
+            SELECT 1 FROM (VALUES
+                ('stored_files', 'SELECT'), ('stored_files', 'INSERT'),
+                ('commerce_uploads', 'SELECT'), ('commerce_uploads', 'INSERT'),
+                ('commerce_mappings', 'SELECT'), ('commerce_mappings', 'INSERT'),
+                ('commerce_versions', 'INSERT'), ('commerce_version_sources', 'INSERT'),
+                ('commerce_version_sources', 'SELECT'), ('commerce_quality_findings', 'INSERT'),
+                ('job_runs', 'SELECT'), ('job_runs', 'INSERT'), ('job_attempts', 'SELECT'),
+                ('job_attempts', 'INSERT'), ('tenant_events', 'SELECT'), ('tenant_events', 'INSERT')
+            ) AS needed(relation_name, privilege)
+            WHERE has_table_privilege(to_regclass(relation_name), privilege) IS DISTINCT FROM true
+        ) AND EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('commerce_uploads')
+                AND attname = 'encoding' AND NOT attisdropped
+        ) AND has_sequence_privilege(to_regclass('tenant_events_id_seq'), 'USAGE') AS ready
+    """).fetchone()["ready"]

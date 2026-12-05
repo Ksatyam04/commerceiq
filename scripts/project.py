@@ -34,7 +34,7 @@ def main():
     args = parser.parse_args()
     if args.command == "doctor":
         return doctor()
-    if args.command in {"migrate", "serve", "test"}:
+    if args.command in {"migrate", "serve", "worker", "smoke", "test"}:
         # The supervisor can use its system interpreter. App dependencies stay in the project.
         venv = Path(__file__).resolve().parents[1] / ".venv"
         python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -52,18 +52,29 @@ def run_backend(command):
             return subprocess.call([
                 sys.executable, "-m", "unittest", "discover", "-s", "backend/integration", "-v",
             ])
+        if command == "smoke":
+            frontend = Path(__file__).resolve().parents[1] / "frontend"
+            return subprocess.call(["npm.cmd" if os.name == "nt" else "npm", "run", "test:ingestion"], cwd=frontend)
         if command == "migrate":
             from backend.app.migrations import migrate
             migrate()
         else:
-            import uvicorn
-            from backend.app.db import Settings, connect, runtime_ready
-            from backend.app.main import create_app
+            from functools import partial
+            from backend.app.db import Settings, connect, ingestion_ready, runtime_ready
             settings = Settings.local()
             with connect(settings.database_url) as conn:
-                if not runtime_ready(conn):
-                    raise ValueError("Serve requires the migrated database and its restricted runtime role.")
-            uvicorn.run(create_app(settings), host="127.0.0.1", port=settings.port, proxy_headers=False)
+                if not runtime_ready(conn) or not ingestion_ready(conn):
+                    raise ValueError("Apply the project migrations and configure the restricted runtime role.")
+            if command == "worker":
+                from backend.app.import_worker import Worker
+                Worker(partial(connect, settings.database_url)).run_forever()
+            else:
+                import uvicorn
+                from backend.app.main import create_app
+                uvicorn.run(create_app(settings, require_ingestion=True), host="127.0.0.1",
+                            port=settings.port, proxy_headers=False)
+    except KeyboardInterrupt:
+        return 0
     except ModuleNotFoundError:
         print("Install the project dependencies from backend/requirements.lock first.", file=sys.stderr)
         return 1

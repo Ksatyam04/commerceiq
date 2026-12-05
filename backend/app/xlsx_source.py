@@ -280,6 +280,7 @@ def _cell_value(
 def _worksheet(
     archive: ZipFile, path: str, name: str, header_row: int, max_rows: int,
     strings: tuple[str, ...], date_styles: tuple[bool, ...], date_1904: bool,
+    sample_rows: int | None = None,
 ) -> tuple[tuple[str, ...], tuple[SourceRow, ...]]:
     header = None
     rows = []
@@ -329,19 +330,22 @@ def _worksheet(
                 formula_columns=frozenset(i for i, (_, kind) in cells.items() if kind == "formula"),
                 non_value_columns=frozenset(i for i, (_, kind) in cells.items() if kind in ("b", "e")),
             ))
+            if sample_rows is not None and len(rows) >= sample_rows:
+                break
     if header is None:
         raise SourceError("invalid_header")
     return header, tuple(rows)
 
 
 def read_xlsx(
-    data: bytes, sheet_headers: Mapping[str, int], *, limits: SourceLimits = SourceLimits(),
+    data: bytes, sheet_headers: Mapping[str, int] | None, *, limits: SourceLimits = SourceLimits(),
+    sample_rows: int | None = None, profile_warnings: list[str] | None = None,
 ) -> dict[str, tuple[tuple[str, ...], tuple[SourceRow, ...]]]:
     if len(data) > limits.max_bytes:
         raise SourceError("upload_too_large")
-    if not sheet_headers or any(
+    if sheet_headers is not None and (not sheet_headers or any(
         not name or type(row) is not int or not 1 <= row <= 100 for name, row in sheet_headers.items()
-    ):
+    )):
         raise SourceError("invalid_sheet_selection")
     if data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
         raise SourceError("encrypted_or_legacy_workbook")
@@ -372,7 +376,12 @@ def read_xlsx(
                     raise SourceError("malformed_xlsx")
                 sheets[name] = target if kind == OFFICE_REL + "/worksheet" else None
                 sheet_targets.add(target)
-            if any(name not in sheets or sheets[name] is None for name in sheet_headers):
+            if sheet_headers is None:
+                names = [name for name, target in sheets.items() if target is not None]
+                if len(names) > 20 and profile_warnings is not None:
+                    profile_warnings.append("profile_sheet_limit")
+                sheet_headers = dict.fromkeys(names[:20], 1)
+            if not sheet_headers or any(name not in sheets or sheets[name] is None for name in sheet_headers):
                 raise SourceError("unknown_worksheet")
             strings_path = _only_part(workbook_rels, "sharedStrings")
             strings = ()
@@ -384,8 +393,14 @@ def read_xlsx(
             result = {}
             remaining = limits.max_rows
             for name, header_row in sheet_headers.items():
-                result[name] = _worksheet(archive, sheets[name], name, header_row, remaining,
-                                          strings, styles, date_1904)
+                try:
+                    result[name] = _worksheet(archive, sheets[name], name, header_row, remaining,
+                                              strings, styles, date_1904, sample_rows)
+                except SourceError as exc:
+                    if profile_warnings is None:
+                        raise
+                    profile_warnings.append(f"worksheet_profile_{exc}")
+                    result[name] = ((), ())
                 remaining -= len(result[name][1])
             return result
     except (BadZipFile, EOFError, KeyError, OSError, RuntimeError, UnicodeError, struct.error, zlib.error) as exc:

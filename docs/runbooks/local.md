@@ -39,7 +39,7 @@ To run the project-specific authorization checks independently, use the project 
 
 Run `python -m scripts.project doctor` for executable discovery. It checks PATH and exits nonzero on missing clients. Use the API readiness endpoint for the database-backed check.
 
-`seed`, `worker`, `smoke`, and `verify` remain pending. `learning/independent/` is reserved for the owner.
+`seed` and the end-to-end release `verify` command remain pending. `learning/independent/` is reserved for the owner.
 
 ## C09 frontend component checks
 
@@ -55,3 +55,9 @@ npm.cmd run dev
 Open [the loopback component checks](http://127.0.0.1:5102/fixtures/) after starting Vite. Use the scenario selector to exercise the isolated components. For example, choose the revision conflict, edit the name, submit, refresh the current revision and explicitly submit again. The chart’s **Show data table** button opens the sortable daily values in GBP.
 
 `npm test` starts its own ephemeral loopback Vite server and uses Chromium automation with axe checks. Set `C09_CAPTURE=1` before running it to save local synthetic screenshots under `frontend/test-results/c09/`. Those files are ignored by Git. The build emits component JS and CSS in `frontend/dist/`. The fixture page needs neither FastAPI nor PostgreSQL and does not persist changes. Run the native authorization checks above separately.
+
+## C03 native upload and recovery
+
+Run `npm.cmd ci --prefix frontend` from the repository root and then `python -m scripts.project smoke`. The smoke command builds the frontend, starts the API and worker in a disposable PostgreSQL schema, and tests source hashing, two mapping revisions, the bounded preview, artifact reconciliation, worker recovery and tenant isolation with synthetic data. It uses installed Chrome by default. Set `C09_BROWSER_CHANNEL=msedge` to use Edge.
+
+For local exploration, run `python -m scripts.project migrate`, then start `python -m scripts.project serve` and `python -m scripts.project worker` in separate terminals. Open the configured loopback API origin after building the frontend.

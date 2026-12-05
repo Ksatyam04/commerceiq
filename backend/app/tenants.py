@@ -48,7 +48,8 @@ def audit(conn, request: Request, tenant_id: UUID, actor: UUID, action: str, kin
     """, (tenant_id, actor, action, kind, resource_id, request.state.trace_id))
 
 
-def idempotent(conn, tenant_id: UUID, actor: UUID, operation: str, key: str, payload, status: int, write):
+def idempotent(conn, tenant_id: UUID, actor: UUID, operation: str, key: str, payload, status: int, write,
+               *, replay_flag=False):
     scope = (tenant_id, actor, operation, key)
     request_hash = digest(json.dumps(payload, sort_keys=True, separators=(",", ":")))
     advisory_lock(conn, f"idempotency:{tenant_id}:{actor}:{operation}:{key}")
@@ -60,7 +61,7 @@ def idempotent(conn, tenant_id: UUID, actor: UUID, operation: str, key: str, pay
     if existing and existing["fresh"]:
         if existing["request_hash"] != request_hash:
             raise Problem(409, "IDEMPOTENCY_CONFLICT", "The key already belongs to a different request.")
-        return existing["response_body"]
+        return {**existing["response_body"], "replayed": True} if replay_flag else existing["response_body"]
     if existing:
         conn.execute("""
             DELETE FROM idempotency_records

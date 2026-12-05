@@ -7,12 +7,14 @@ from uuid import uuid4
 import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import auth, datasets, tenants
-from .db import Settings, connect, runtime_ready
+from . import auth, datasets, import_routes, job_routes, tenants
+from .db import ROOT, Settings, connect, ingestion_ready, runtime_ready
 from .http_contract import Problem
+from .import_files import PRIVATE_ROOT
 
 
 def problem_response(request, status, code, detail):
@@ -61,7 +63,8 @@ def document_http_contract(app):
     }
     schema["security"] = [{"SessionCookie": []}]
     owners = {"addMember", "changeMember"}
-    writers = {"createDataset", "patchDataset"}
+    writers = {"createDataset", "patchDataset", "uploadFile", "createMapping", "previewMapping",
+               "buildVersion", "cancelJob", "retryJob"}
     for path, operations in schema["paths"].items():
         for verb, operation in operations.items():
             responses = operation["responses"]
@@ -94,16 +97,19 @@ def document_http_contract(app):
     components["schemas"].pop("ValidationError", None)
 
 
-def create_app(settings=None, *, connect_db=None):
+def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_ingestion=False):
     settings = settings or Settings.local()
     app = FastAPI(title="CommerceIQ", version="0.1.0", redirect_slashes=False)
     app.state.settings = settings
     app.state.connect = connect_db or partial(connect, settings.database_url)
+    app.state.storage = storage
     app.state.auth_limit = auth.AuthRateLimit()
     app.state.dummy_hash = auth.PASSWORDS.hash(uuid4().hex)
     app.include_router(auth.router)
     app.include_router(tenants.router)
     app.include_router(datasets.router)
+    app.include_router(import_routes.router)
+    app.include_router(job_routes.router)
 
     @app.middleware("http")
     async def response_headers(request, call_next):
@@ -139,11 +145,20 @@ def create_app(settings=None, *, connect_db=None):
     def health_ready():
         try:
             with app.state.connect() as conn:
-                if runtime_ready(conn):
+                if runtime_ready(conn) and (not require_ingestion or ingestion_ready(conn)):
                     return {"status": "ok"}
         except psycopg.Error:
             pass
         return JSONResponse(status_code=503, content={"status": "unavailable"})
+
+    web = ROOT / "frontend" / "dist"
+    if (web / "index.html").is_file():
+        app.mount("/assets", StaticFiles(directory=web / "assets"), name="web-assets")
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/t/{path:path}", include_in_schema=False)
+        def web_app():
+            return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
 
     document_http_contract(app)
     return app

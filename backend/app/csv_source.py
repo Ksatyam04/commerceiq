@@ -39,6 +39,7 @@ def source_header(values: tuple[str, ...]) -> tuple[str, ...]:
 def read_csv(
     data: bytes, *, max_bytes: int = MAX_BYTES, max_rows: int = MAX_ROWS,
     encoding: str = "utf-8-sig", delimiter: str = ",", header_row: int = 1,
+    sample_rows: int | None = None,
 ) -> tuple[tuple[str, ...], tuple[SourceRow, ...]]:
     if len(data) > max_bytes:
         raise SourceError("upload_too_large")
@@ -53,7 +54,7 @@ def read_csv(
                     raise SourceError("invalid_header")
             header = source_header(tuple(next(reader, ())))
             rows = []
-            while True:
+            while sample_rows is None or len(rows) < sample_rows:
                 first_line = reader.line_num + 1
                 row = next(reader, None)
                 if row is None:

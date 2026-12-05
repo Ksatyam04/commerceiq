@@ -371,6 +371,7 @@ def _summarize(rows: list[CanonicalRow]) -> tuple[Reconciliation, tuple[QualityF
 def ingest_upload(
     data: bytes, *, original_name: str, upload_id: str, mappings: Sequence[SheetMapping],
     currency: str, timezone_name: str | None = None, limits: SourceLimits = SourceLimits(),
+    sample_rows: int | None = None,
 ) -> IngestionResult:
     """Apply explicitly selected mappings to bytes from one original upload."""
     kind = _input_kind(original_name)
@@ -390,9 +391,10 @@ def ingest_upload(
             raise SourceError("invalid_sheet_selection")
         options = mappings[0].parse_options
         sheets = {"": read_csv(data, max_bytes=limits.max_bytes, max_rows=limits.max_rows,
-                               encoding=options.encoding, delimiter=options.delimiter, header_row=options.header_row)}
+                               encoding=options.encoding, delimiter=options.delimiter,
+                               header_row=options.header_row, sample_rows=sample_rows)}
     else:
-        sheets = read_xlsx(data, sheet_headers, limits=limits)
+        sheets = read_xlsx(data, sheet_headers, limits=limits, sample_rows=sample_rows)
 
     mapped = (
         item

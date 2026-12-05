@@ -8,7 +8,7 @@ The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, ten
 
 C01 is verified on PostgreSQL 17.12. All 15 native integration tests passed, including the migration replay in a separate empty database with both restricted project roles. The [local runbook](docs/runbooks/local.md) documents how to reproduce the checks.
 
-C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. The database-backed upload, worker, Parquet build, and publication workflows are pending.
+C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. C03 adds streaming uploads, background profiling, immutable mapping revisions, and a canonical Parquet review candidate. The native browser check reconciled a 180,000-row synthetic CSV after restarting the worker during Parquet creation. Publication and query-backed analytics have separate acceptance gates.
 
 C09 adds reusable dataset settings and net sales components. Its local fixture page exercises loading, empty results, validation, conflict recovery, disconnection and access denial. The net sales chart has a keyboard-accessible sortable table with exact signed values. The fixture page uses synthetic, in-memory responses and is excluded from the production component bundle. Live API and analytics integration remain pending for the frontend.
 

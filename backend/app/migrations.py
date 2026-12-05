@@ -12,6 +12,7 @@ from .db import ROOT, connect, local_settings, native_endpoint
 
 BASELINE = ("shared/core.sql", "schema.sql")
 GRANTS = "migrations/001_c01_runtime.sql"
+INGESTION = "migrations/002_c03_ingestion.sql"
 
 
 def source(path):
@@ -162,3 +163,28 @@ def migrate():
     else:
         apply_baseline(configuration, "public")
         print("Applied shared/core.sql, schema.sql and C01 runtime grants in order.")
+    apply_ingestion(configuration, "public")
+    print("C03 ingestion migration verified.")
+
+
+def apply_ingestion(configuration, schema):
+    # Reuse the baseline receipt table. psql checks and records the revision
+    # under the same advisory lock as the DDL.
+    digest = checksum(INGESTION)
+    psql_run(configuration, schema, [fr"""
+        DO $guard$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM portfolio_schema_migrations
+                       WHERE revision = '002-c03-ingestion' AND domain_sha256 <> '{digest}') THEN
+                RAISE EXCEPTION 'C03 migration checksum differs';
+            END IF;
+        END;
+        $guard$;
+        SELECT NOT EXISTS (SELECT 1 FROM portfolio_schema_migrations
+                           WHERE revision = '002-c03-ingestion') AS apply_c03 \gset
+        \if :apply_c03
+        {body(INGESTION)}
+        INSERT INTO portfolio_schema_migrations (revision, shared_sha256, domain_sha256)
+        VALUES ('002-c03-ingestion', '{checksum(BASELINE[0])}', '{digest}');
+        \endif
+    """])
