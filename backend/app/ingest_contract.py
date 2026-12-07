@@ -190,6 +190,22 @@ class VersionPage(Output):
     next_cursor: UUID | None
 
 
+class ReconciliationSummary(Output):
+    sale_rows: int
+    return_rows: int
+    raw_signed_amount: str
+    accepted_sales_amount: str
+    accepted_returns_amount: str
+    excluded_parseable_amount: str
+
+
+class VersionDetail(Version):
+    reconciliation: ReconciliationSummary | None
+    blocking_findings: int
+    pending_warnings: int
+    was_published: bool
+
+
 class JobAccepted(Output):
     job_id: UUID
     resource_id: UUID

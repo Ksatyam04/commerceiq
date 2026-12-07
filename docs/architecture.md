@@ -53,7 +53,7 @@ A live caller will supply a tenant-scoped source and server-authorized capabilit
 
 The Vite development fixture page injects original synthetic responses. The production build emits reusable components and CSS from `frontend/src/index.ts` and excludes the fixture entry point. No frontend persistence or live analytics are claimed by C09.
 
-## Planned persisted path
+## Persisted ingestion and publication
 
 ```mermaid
 flowchart LR
@@ -65,4 +65,10 @@ flowchart LR
     node0 --> node1 --> node2 --> node3 --> node4
 ```
 
-The planned FastAPI upload will stream bytes to private storage and persist metadata and jobs in PostgreSQL. The worker will build immutable Parquet facts for DuckDB. Mapping persistence, quality review and publication are pending. See the [product specification](../SPEC.md) and [roadmap](../ROADMAP.md).
+FastAPI streams uploads to private storage and persists upload, mapping and job metadata in PostgreSQL. The worker compares DuckDB's Parquet readback with the canonical parser's row counts, unique lineage and exact signed amounts in each partition. It finalizes the manifest and Parquet directory on the same volume before committing the candidate and findings as a single metadata transaction.
+
+The review screen shows the selected and current versions' exact decimal amounts, counts and coverage alongside the candidate's findings. Reviewable warnings require an editor or owner to submit an individual reason. New builds store up to three physical sheet and row references per finding. Currency conflicts and conflicting external line IDs block publication. Informational findings surface unknown timezone and count calendar coverage gaps in days.
+
+An owner supplies a reason, expected dataset revision and idempotency key when publishing. The API checks recorded manifest and Parquet hashes and reconciliation ahead of the dataset row lock. A PostgreSQL transaction promotes the candidate to ready, advances the version pointer and revision, appends history, audit and a tenant event, and records the response. A stale request receives HTTP 409. Within the shared one-day receipt window, the same request returns its original success and a different request with that key receives HTTP 409. Publishing an earlier ready version adds a rollback event.
+
+An unavailable artifact returns HTTP 503 on version detail and publication. A file finalization failure leaves the version unpublished. If the worker loses its database transaction after finalizing a directory, a replacement attempt can reuse verified files after lease recovery. A failed publication transaction leaves the previous pointer intact. These are filesystem and PostgreSQL operations with separate boundaries. Versioned analytics and the full backup/restore drill are later roadmap gates. See the [recovery instructions](runbooks/local.md#c04-quality-review-and-publication).

@@ -53,3 +53,11 @@ The full native test command previously exited successfully when no separate emp
 ## ADR C01 — require registration and tenant operation grants at readiness
 
 The pending registration regression reproduced a mismatch. Removing `INSERT` on `users` caused registration to return HTTP 500 while readiness still returned HTTP 200. Check the effective C01 API table and column grants at startup and readiness, including user and session inserts, using the permissions already defined by migration 001. The registration test revokes each insert in turn and retries the same email after restoring the grant to verify that a failed session insert leaves no partial account. [C01 verification](reports/verification/c01.md) records the results.
+
+## ADR C04 — promote a reviewed version during its first publication
+
+C03 leaves a finalized, immutable candidate in `review`. The draft publication API assumed the first target was already `ready` but provided no separate transition for candidates with zero warnings or for the final acknowledgment. C04 uses the owner publication command for the transition. Acknowledgments record the reviewer's reason. The remaining review counts determine eligibility, including for a candidate with zero warnings.
+
+The API verifies the manifest, Parquet digest and exact reconciliation before taking the dataset lock. It locks the dataset and version, checks the revision and quality gates, and commits the ready transition, history, pointer, audit, tenant event and idempotency receipt in one PostgreSQL transaction. The Parquet and manifest already exist in private storage. A rollback applies the same verification to an earlier ready version and adds a history event. Files that fail verification make the version unavailable until the original bytes are restored or an owner publishes a verified version.
+
+The coverage finding counts missing dates using `affected_days`. Row-level quality findings report `affected_rows`. The coverage count follows the declared missing-day policy and includes explicit unknown days.

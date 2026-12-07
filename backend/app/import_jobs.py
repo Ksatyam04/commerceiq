@@ -5,7 +5,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from .http_contract import not_found
-from .tenants import advisory_lock
+from .tenants import emit_tenant_event
 
 KINDS = ("profile_upload", "build_version")
 TERMINAL = ("succeeded", "failed", "cancelled", "dead_letter")
@@ -37,15 +37,11 @@ def get_job(conn, tenant_id, job_id, *, lock=False):
 
 
 def emit(conn, row):
-    tenant = row["tenant_id"]
-    advisory_lock(conn, f"ingestion-events:{tenant}")
     payload = job_response(row)
-    conn.execute("""
-        INSERT INTO tenant_events (tenant_id, topic, payload) VALUES (%s, 'job.updated', %s)
-    """, (tenant, Jsonb({
+    emit_tenant_event(conn, row["tenant_id"], "job.updated", {
         "resource_id": str(payload["id"]), "stage": payload["stage"], "status": payload["status"],
         "processed_rows": payload["processed_rows"], "total_rows": payload["total_rows"],
-    })))
+    })
 
 
 def queue(conn, tenant, actor, kind, resource_id):

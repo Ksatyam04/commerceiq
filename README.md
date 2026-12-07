@@ -4,13 +4,15 @@ Commerce data ingestion, versioned quality review, and reproducible analytics.
 
 ## Status
 
-The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, tenant memberships and dataset metadata. Tenant routes verify active membership and role permissions before binding the tenant to the database transaction. Startup and readiness check forced row-level security and the runtime grants for registration, sessions, CSRF, tenant and membership changes, audit, idempotency and dataset metadata. The runtime role is denied direct publication-pointer writes. The native integration suite verified CSRF, owner/editor/viewer permissions, foreign-ID denial and runtime-role RLS. Its ordered migration replay created 26 application tables in a disposable schema.
+The C01 FastAPI foundation uses PostgreSQL 17 for accounts, cookie sessions, tenant memberships and dataset metadata. Tenant routes verify active membership and role permissions before binding the tenant to the database transaction. Startup and readiness check forced row-level security and runtime grants. The native integration suite verified CSRF, owner/editor/viewer permissions, foreign-ID denial and runtime-role RLS. Its ordered migration replay created 26 application tables in a disposable schema.
 
 C01 is verified on PostgreSQL 17.12. All 15 native integration tests passed, including the migration replay in a separate empty database with both restricted project roles. The [local runbook](docs/runbooks/local.md) documents how to reproduce the checks.
 
-C02 implements offline CSV and XLSX ingestion with explicit column mappings, source-byte hashes, row lineage, and exact decimal quality reconciliation. C03 adds streaming uploads, background profiling, immutable mapping revisions, and a canonical Parquet review candidate. The native browser check reconciled a 180,000-row synthetic CSV after restarting the worker during Parquet creation. Publication and query-backed analytics have separate acceptance gates.
+C02 and C03 implement CSV and XLSX ingestion with streaming upload, background profiling, immutable column mappings, source-byte hashes, row lineage, and exact decimal reconciliation. A worker builds private Parquet and verifies its totals with DuckDB.
 
-C09 adds reusable dataset settings and net sales components. Its local fixture page exercises loading, empty results, validation, conflict recovery, disconnection and access denial. The net sales chart has a keyboard-accessible sortable table with exact signed values. The fixture page uses synthetic, in-memory responses and is excluded from the production component bundle. Live API and analytics integration remain pending for the frontend.
+C04 adds live comparison and quality review for immutable versions. Editors and owners can acknowledge row-affecting warnings with a reason. Owners can publish a verified candidate or roll back using publication history. PostgreSQL commits the pointer, revision, history, audit, tenant event and idempotency receipt together. Build or publication failures preserve the last good pointer. Reproduce the PostgreSQL and browser checks using the [C04 runbook](docs/runbooks/local.md#c04-quality-review-and-publication).
+
+C09 adds reusable dataset settings and net sales components. Its local fixture page exercises loading, empty results, validation, conflict recovery, disconnection and access denial. The net sales chart has a keyboard-accessible sortable table with exact signed values. These component fixtures use synthetic, in-memory responses and are excluded from the production bundle.
 
 The reference implementation is AI-assisted. Evaluation results are added after their checks run.
 

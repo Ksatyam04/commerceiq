@@ -4,6 +4,7 @@ import shutil
 import sys
 import time
 from contextlib import contextmanager
+from datetime import date
 from threading import Event, Thread
 from uuid import uuid4
 
@@ -192,6 +193,7 @@ class Worker:
             "metric_version": version["metric_version"],
         }
         count = len(result.rows)
+        findings = self.version_findings(result, metadata["contract"]["coverage"])
         try:
             manifest, digest = staged_artifact(stage, result, metadata, checkpoint)
             if final.exists():
@@ -204,21 +206,46 @@ class Worker:
                 finish(conn, job, "succeeded", count=count, total=count, result={"version_id": version_id})
                 if not final.exists():
                     stage.rename(final)
-                self.save_version(conn, tenant, version_id, artifact_key, manifest, digest, result)
+                self.save_version(conn, tenant, version_id, artifact_key, manifest, digest, result.reconciliation, findings)
         finally:
             if stage.is_dir():
                 shutil.rmtree(stage)
 
     @staticmethod
-    def save_version(conn, tenant, version_id, key, manifest, digest, result):
+    def version_findings(result, coverage):
+        examples = {}
+        for row in result.rows:
+            for code in row.rule_codes:
+                sample = examples.setdefault(code, [])
+                if len(sample) < 3:
+                    sample.append({"sheet_name": row.sheet_name, "source_row_number": row.source_row_number})
+        findings = []
         for finding in result.findings:
-            severity = "error" if finding.rule_code in result.blocking_rule_codes else "warning"
+            code = finding.rule_code
+            severity = "error" if code in result.blocking_rule_codes else "warning"
+            findings.append((code, severity, finding.affected_rows, finding.parseable_amount,
+                             {"examples": examples.get(code, [])}))
+        if result.timezone_name is None:
+            findings.append(("unknown_timezone", "info", len(result.rows), None, {}))
+        start, end = date.fromisoformat(coverage["complete_from"]), date.fromisoformat(coverage["complete_to"])
+        unknown = {date.fromisoformat(day) for day in coverage["unknown_dates"]}
+        unknown_count = len(unknown)
+        if coverage["missing_day_policy"] == "unknown":
+            observed = {row.event_local.date() for row in result.rows if row.event_local is not None}
+            known = sum(start <= day <= end and day not in unknown for day in observed)
+            unknown_count = (end - start).days + 1 - known
+        if unknown_count:
+            findings.append(("coverage_gaps", "info", 0, None, {"affected_days": unknown_count}))
+        return findings
+
+    @staticmethod
+    def save_version(conn, tenant, version_id, key, manifest, digest, counts, findings):
+        for code, severity, count, amount, details in findings:
             conn.execute("""
                 INSERT INTO commerce_quality_findings
-                    (tenant_id, version_id, rule_code, severity, affected_rows, parseable_amount)
-                VALUES (%s, %s, %s, %s, %s, %s)
-            """, (tenant, version_id, finding.rule_code, severity, finding.affected_rows, finding.parseable_amount))
-        counts = result.reconciliation
+                    (tenant_id, version_id, rule_code, severity, affected_rows, parseable_amount, details)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (tenant, version_id, code, severity, count, amount, Jsonb(details)))
         changed = conn.execute("""
             UPDATE commerce_versions SET state = 'review', artifact_key = %s, manifest = %s,
                 manifest_sha256 = %s, source_rows = %s, accepted_rows = %s, excluded_rows = %s,

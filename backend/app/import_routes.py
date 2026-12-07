@@ -289,15 +289,3 @@ def list_versions(request: Request, tenant_id: UUID, dataset_id: UUID, cursor: U
             ORDER BY id LIMIT %s
         """, (tenant_id, dataset_id, cursor, cursor, limit + 1)).fetchall()
         return page(rows, limit, "id")
-
-
-@router.get("/versions/{version_id}", response_model=Version, operation_id="getVersion")
-def get_version(request: Request, tenant_id: UUID, version_id: UUID):
-    with request.app.state.connect() as conn:
-        authorize_tenant(conn, request, tenant_id)
-        row = conn.execute(f"""
-            SELECT {VERSION_COLUMNS} FROM commerce_versions WHERE tenant_id = %s AND id = %s
-        """, (tenant_id, version_id)).fetchone()
-        if row is None:
-            raise not_found()
-        return row

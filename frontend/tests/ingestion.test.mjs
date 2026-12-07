@@ -75,7 +75,7 @@ function ownedSyntheticCsv(count) {
   return Buffer.from(records.join('\n') + '\n');
 }
 
-test('Native upload, mapping revisions, Parquet, authorization and browser recovery', { timeout: 210000 }, async (t) => {
+test('Native upload, quality review, worker recovery, publication and rollback', { timeout: 240000 }, async (t) => {
   let apiProc, worker, browser;
   t.after(async () => {
     await browser?.close();
@@ -188,7 +188,7 @@ test('Native upload, mapping revisions, Parquet, authorization and browser recov
   await page.getByRole('button', { name: 'Build canonical Parquet' }).click();
   assert.equal((await build).status(), 202);
   await page.waitForURL(new RegExp('/datasets/[a-f0-9-]+/versions/[a-f0-9-]+/review$'));
-  await page.getByRole('heading', { name: 'Version candidate', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Version review', exact: true }).waitFor();
   const version = new URL(page.url()).pathname.split('/').at(-2);
   const candidate = await ok(await api.get(`${prefix}/versions/${version}`));
   const jobPath = `${prefix}/jobs/${candidate.job_id}`;
@@ -222,7 +222,7 @@ test('Native upload, mapping revisions, Parquet, authorization and browser recov
   assert.equal(complete.attempt_count, 2);
   assert.equal(complete.processed_rows, count);
   await page.getByRole('link', { name: 'Back to candidate' }).click();
-  await page.getByRole('heading', { name: 'Candidate ready for review' }).waitFor();
+  await page.getByRole('heading', { name: 'Exact reconciliation' }).waitFor();
 
   const report = JSON.parse(await run('inspect', '--tenant', tenant, '--upload', upload, '--version', version));
   assert.equal(report.source_sha256, sha);
@@ -276,6 +276,92 @@ test('Native upload, mapping revisions, Parquet, authorization and browser recov
   const added = await ok(await postUpload(small), 202);
   assert.equal((await ok(await postUpload(small), 202)).job_id, added.job_id);
   assert.equal((await ok(await postUpload(Buffer.from('a;b\n3;4\n')), 409)).code, 'IDEMPOTENCY_CONFLICT');
+
+  const datasetPath = `${prefix}/datasets/${dataset}`;
+  const importUrl = `/t/${tenant}/datasets/${dataset}/import`;
+  const reviewUrl = v => `${importUrl.replace(/\/import$/, '')}/versions/${v}/review`;
+  assert.equal(await page.getByRole('button', { name: 'Publish version' }).count(), 0);
+  const warnings = (await ok(await api.get(`${prefix}/versions/${version}/findings?severity=warning`))).items;
+  assert.ok(warnings.length);
+  for (const warning of warnings) {
+    const rule = warning.rule_code.replaceAll('_', ' ');
+    const reason = page.getByLabel(`Reason for acknowledging ${rule}`, { exact: true });
+    await reason.fill('Reviewed the affected rows in the synthetic file.');
+    await reason.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.getByLabel(`Reason for acknowledging ${rule}`, { exact: true }).waitFor({ state: 'detached' });
+  }
+  await page.getByLabel('Publication reason').fill('Publish the reviewed synthetic snapshot.');
+  await page.getByLabel('Publication reason').press('Tab');
+  await page.keyboard.press('Enter');
+  await page.getByText('Version published at revision 1.').waitFor();
+
+  const nextFile = Buffer.from('Receipt,Product,Day,Count,Rate\nF01,S3,2026-02-12,3,2.100001\n');
+  const next = await ok(await api.post(uploadPath, { headers: await headers(api, origin),
+    multipart: { encoding: 'utf-8-sig', file: { name: 'fresh-snapshot.csv', mimeType: 'text/csv', buffer: nextFile } },
+  }), 202);
+  await waitFor(async () => (await ok(await api.get(`${prefix}/uploads/${next.resource_id}`))).status === 'profiled');
+  const mapped = await ok(await api.post(`${prefix}/uploads/${next.resource_id}/mappings`, {
+    headers: await headers(api, origin),
+    data: { ...Object.fromEntries(['sheet_name', 'parse_options', 'semantic_rules'].map(k => [k, revisions[1][k]])),
+      field_map: { invoice_id: 'Receipt', product_id: 'Product', event_local: 'Day', quantity: 'Count', unit_price: 'Rate' } },
+  }), 201);
+  const replacement = await ok(await api.post(`${datasetPath}/versions`, { headers: await headers(api, origin),
+    data: { mapping_ids: [mapped.id], source_mode: 'replacement', base_version_id: null, coverage: candidate.coverage },
+  }), 202);
+  await page.goto(reviewUrl(replacement.resource_id));
+  await page.getByText('6.3000030000', { exact: true }).first().waitFor();
+  await page.getByRole('columnheader', { name: 'Current publication' }).waitFor();
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const amount = page.getByRole('row', { name: /raw signed amount/i }).getByRole('cell').first();
+    assert.equal(await amount.evaluate(cell => getComputedStyle(cell).whiteSpace), 'nowrap');
+    if (process.env.C04_CAPTURE === '1') {
+      const screenshots = resolve('test-results/c04');
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: resolve(screenshots, `review-${width}.png`), fullPage: true });
+    }
+  }
+  await page.getByLabel('Reason for acknowledging missing customer id').fill('The valid sale is anonymous and stays in sales.');
+  await page.getByRole('button', { name: 'Acknowledge warning' }).click();
+  const publicationReason = page.getByLabel('Publication reason');
+  const publishButton = page.getByRole('button', { name: 'Publish version' });
+  const reason = 'Publish the fresh retail snapshot.';
+  await publicationReason.fill(reason);
+  await ok(await api.patch(datasetPath, { headers: await headers(api, origin),
+    data: { expected_revision: 1, name: 'February synthetic stock updated' },
+  }));
+  await publishButton.click();
+  const refresh = page.getByRole('button', { name: 'Refresh publication state' });
+  await refresh.waitFor();
+  assert.equal(await publishButton.isDisabled(), true);
+  assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
+  await refresh.click();
+  await refresh.waitFor({ state: 'detached' });
+  assert.equal(await publicationReason.inputValue(), reason);
+  assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
+  await publishButton.click();
+  await page.getByText('Version published at revision 3.').waitFor();
+  await page.reload();
+  await page.getByText('Dataset revision 3 · Current publication').waitFor();
+  assert.equal((await ok(await api.get(datasetPath))).current_version_id, replacement.resource_id);
+
+  const viewer = await foreign.newPage();
+  await viewer.goto(reviewUrl(version));
+  await viewer.getByRole('heading', { name: 'Quality findings' }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: 'Roll back to this version' }).count(), 0);
+  await page.goto(reviewUrl(version));
+  await page.getByLabel('Rollback reason').fill('Restore the prior verified version for review.');
+  await page.getByRole('button', { name: 'Roll back to this version' }).click();
+  await page.getByText('Rollback recorded at revision 4.').waitFor();
+  await page.goto(importUrl);
+  await page.getByRole('link', { name: 'Publication revision 4' }).waitFor();
+  const history = await ok(await api.get(`${datasetPath}/publications`));
+  assert.deepEqual(history.items.map(row => row.version_id), [version, replacement.resource_id, version]);
+  assert.deepEqual(history.items.map(row => row.revision), [4, 3, 1]);
+  assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
   assert.deepEqual(browserErrors, []);
-  console.log(`Native PostgreSQL / Chromium: ${count} rows reconciled with exact decimals. Reload recovered persisted build stage and the new worker finished attempt 2.`);
+  console.log(`Native PostgreSQL / Chrome ${browser.version()} reconciled ${count} rows with exact decimals. Reload recovered persisted build stage and the new worker finished attempt 2.`);
+  console.log('Reviewed warnings, published two snapshots, explicitly resubmitted after a revision conflict, then rolled back at revision 4.');
 });

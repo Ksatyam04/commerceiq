@@ -423,11 +423,11 @@ paths:
       - viewer
       responses:
         '200':
-          description: Read version and reconciliation
+          description: Read version, verified reconciliation and remaining quality review
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Version'
+                $ref: '#/components/schemas/VersionDetail'
         default:
           $ref: '#/components/responses/Problem'
   /api/v1/tenants/{tenant_id}/versions/{version_id}/findings:
@@ -552,7 +552,7 @@ paths:
       - *id003
     post:
       operationId: publishVersion
-      summary: Publish or roll back to a ready version
+      summary: Publish a reviewed candidate or roll back to a ready version
       tags:
       - datasets
       security:
@@ -578,9 +578,11 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/PublicationCreate'
-      description: One transaction checks ready artifacts, reviews, expected_revision and ownership, inserts history,
-        updates pointer/revision and records audit. An older ready version is a rollback, not a history edit. Conflict
-        returns 409.
+      description: Checks immutable file hashes before locking the dataset. One transaction checks reviews, expected_revision
+        and ownership, promotes a reviewed candidate on first publication, inserts history, advances the pointer and revision,
+        and records audit, a tenant publication event and the idempotency receipt.
+        Rolling back to an earlier ready version appends another history row.
+        Revision conflicts return 409. Missing or corrupt artifacts return 503.
   /api/v1/tenants/{tenant_id}/versions/{version_id}/analytics:
     parameters:
     - name: tenant_id
@@ -1452,9 +1454,10 @@ paths:
         schema:
           type: string
           pattern: ^[0-9]+$
-      description: SSE event id is the shared monotonically increasing event ID, not a UUID. Verify session and
-        active membership at connect and on periodic revalidation. Events contain topic, resource_id, stage, counts
-        and timestamp, never raw records. Reconnect with Last-Event-ID; expired replay emits resync_required, then
+      description: SSE event id is the shared monotonically increasing event ID. Verify session and active membership
+        at connect and on periodic revalidation. Job events contain resource_id, stage, counts and timestamp.
+        publication.updated events contain the publication resource_id, dataset_id, version_id, revision, action and timestamp.
+        Reconnect with Last-Event-ID. Expired replay emits resync_required, then
         client reloads relevant GET resources. Poll GET jobs as fallback.
   /api/v1/tenants/{tenant_id}/audit:
     parameters:
@@ -2194,7 +2197,7 @@ components:
     Version:
       type: object
       additionalProperties: false
-      properties:
+      properties: &version_properties
         id:
           $ref: '#/components/schemas/UUID'
         dataset_id:
@@ -2271,6 +2274,46 @@ components:
       - metric_version
       - coverage
       - created_at
+    ReconciliationSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        sale_rows:
+          type: integer
+          minimum: 0
+        return_rows:
+          type: integer
+          minimum: 0
+        raw_signed_amount:
+          $ref: '#/components/schemas/Decimal'
+        accepted_sales_amount:
+          $ref: '#/components/schemas/Decimal'
+        accepted_returns_amount:
+          $ref: '#/components/schemas/Decimal'
+        excluded_parseable_amount:
+          $ref: '#/components/schemas/Decimal'
+      required: [sale_rows, return_rows, raw_signed_amount, accepted_sales_amount, accepted_returns_amount,
+        excluded_parseable_amount]
+    VersionDetail:
+      type: object
+      additionalProperties: false
+      properties:
+        <<: *version_properties
+        reconciliation:
+          anyOf:
+          - $ref: '#/components/schemas/ReconciliationSummary'
+          - type: 'null'
+        blocking_findings:
+          type: integer
+          minimum: 0
+        pending_warnings:
+          type: integer
+          minimum: 0
+        was_published:
+          type: boolean
+      required: [id, dataset_id, state, job_id, source_mode, base_version_id, source_rows, accepted_rows,
+        excluded_rows, unparseable_rows, reconciliation_difference, manifest_sha256, pipeline_version,
+        metric_version, coverage, created_at, reconciliation, blocking_findings, pending_warnings, was_published]
     Finding:
       type: object
       additionalProperties: false
@@ -2290,6 +2333,11 @@ components:
         affected_rows:
           type: integer
           minimum: 0
+        affected_days:
+          anyOf:
+          - type: integer
+            minimum: 1
+          - type: 'null'
         parseable_amount:
           anyOf:
           - $ref: '#/components/schemas/Decimal'
@@ -2298,15 +2346,37 @@ components:
           type: string
         acknowledged:
           type: boolean
+        review:
+          anyOf:
+          - $ref: '#/components/schemas/Review'
+          - type: 'null'
+        examples:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/FindingExample'
       required:
       - id
       - version_id
       - rule_code
       - severity
       - affected_rows
+      - affected_days
       - parseable_amount
       - message
       - acknowledged
+      - review
+      - examples
+    FindingExample:
+      type: object
+      additionalProperties: false
+      properties:
+        sheet_name:
+          type: string
+        source_row_number:
+          type: integer
+          minimum: 1
+      required: [sheet_name, source_row_number]
     ReviewCreate:
       type: object
       additionalProperties: false

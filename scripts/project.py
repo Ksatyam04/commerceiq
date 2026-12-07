@@ -60,10 +60,10 @@ def run_backend(command):
             migrate()
         else:
             from functools import partial
-            from backend.app.db import Settings, connect, ingestion_ready, runtime_ready
+            from backend.app.db import Settings, connect, ingestion_ready, publication_ready, runtime_ready
             settings = Settings.local()
             with connect(settings.database_url) as conn:
-                if not runtime_ready(conn) or not ingestion_ready(conn):
+                if not (runtime_ready(conn, publication=True) and ingestion_ready(conn) and publication_ready(conn)):
                     raise ValueError("Apply the project migrations and configure the restricted runtime role.")
             if command == "worker":
                 from backend.app.import_worker import Worker
@@ -71,7 +71,7 @@ def run_backend(command):
             else:
                 import uvicorn
                 from backend.app.main import create_app
-                uvicorn.run(create_app(settings, require_ingestion=True), host="127.0.0.1",
+                uvicorn.run(create_app(settings, require_ingestion=True, require_publication=True), host="127.0.0.1",
                             port=settings.port, proxy_headers=False)
     except KeyboardInterrupt:
         return 0

@@ -11,8 +11,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import auth, datasets, import_routes, job_routes, tenants
-from .db import ROOT, Settings, connect, ingestion_ready, runtime_ready
+from . import auth, datasets, import_routes, job_routes, publication_routes, tenants
+from .db import ROOT, Settings, connect, ingestion_ready, publication_ready, runtime_ready
 from .http_contract import Problem
 from .import_files import PRIVATE_ROOT
 
@@ -62,9 +62,9 @@ def document_http_contract(app):
         },
     }
     schema["security"] = [{"SessionCookie": []}]
-    owners = {"addMember", "changeMember"}
+    owners = {"addMember", "changeMember", "publishVersion"}
     writers = {"createDataset", "patchDataset", "uploadFile", "createMapping", "previewMapping",
-               "buildVersion", "cancelJob", "retryJob"}
+               "buildVersion", "cancelJob", "retryJob", "acknowledgeWarning"}
     for path, operations in schema["paths"].items():
         for verb, operation in operations.items():
             responses = operation["responses"]
@@ -97,7 +97,8 @@ def document_http_contract(app):
     components["schemas"].pop("ValidationError", None)
 
 
-def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_ingestion=False):
+def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_ingestion=False,
+               require_publication=False):
     settings = settings or Settings.local()
     app = FastAPI(title="CommerceIQ", version="0.1.0", redirect_slashes=False)
     app.state.settings = settings
@@ -110,6 +111,7 @@ def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_
     app.include_router(datasets.router)
     app.include_router(import_routes.router)
     app.include_router(job_routes.router)
+    app.include_router(publication_routes.router)
 
     @app.middleware("http")
     async def response_headers(request, call_next):
@@ -145,7 +147,9 @@ def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_
     def health_ready():
         try:
             with app.state.connect() as conn:
-                if runtime_ready(conn) and (not require_ingestion or ingestion_ready(conn)):
+                if (runtime_ready(conn, publication=require_publication)
+                        and (not require_ingestion or ingestion_ready(conn))
+                        and (not require_publication or publication_ready(conn))):
                     return {"status": "ok"}
         except psycopg.Error:
             pass

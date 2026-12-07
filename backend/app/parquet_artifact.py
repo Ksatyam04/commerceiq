@@ -9,6 +9,7 @@ from decimal import Decimal
 from hashlib import file_digest, sha256
 
 from .csv_source import SourceError
+from .import_files import private_path
 
 PIPELINE_VERSION = "c03-canonical-v1"
 METRIC_VERSION = "retail-v1"
@@ -73,12 +74,18 @@ def staged_artifact(stage, result, metadata, checkpoint):
             SELECT count(*), count(DISTINCT (upload_id, sheet_name, source_row_number)),
                 count(*) FILTER (WHERE bucket = 'sale'), count(*) FILTER (WHERE bucket = 'return'),
                 count(*) FILTER (WHERE bucket = 'excluded'), count(*) FILTER (WHERE bucket = 'unparseable'),
-                coalesce(sum(signed_amount), 0)
+                coalesce(sum(signed_amount), 0),
+                coalesce(sum(signed_amount) FILTER (WHERE bucket = 'sale'), 0),
+                coalesce(sum(signed_amount) FILTER (WHERE bucket = 'return'), 0),
+                coalesce(sum(signed_amount) FILTER (WHERE bucket = 'excluded'), 0),
+                count(*) FILTER (WHERE (signed_amount IS NULL) <> (bucket = 'unparseable'))
             FROM read_parquet(?)
         """, [parquet.as_posix()]).fetchone()
     reconciliation = result.reconciliation
     if stored != (count, count, reconciliation.sale_rows, reconciliation.return_rows,
-                  reconciliation.excluded_rows, reconciliation.unparseable_rows, reconciliation.raw_signed_amount):
+                  reconciliation.excluded_rows, reconciliation.unparseable_rows, reconciliation.raw_signed_amount,
+                  reconciliation.accepted_sales_amount, reconciliation.accepted_returns_amount,
+                  reconciliation.excluded_parseable_amount, 0):
         raise SourceError("parquet_reconciliation_failed")
     source.unlink()
     if (stage / "spill").is_dir():
@@ -115,3 +122,26 @@ def recover_artifact(final, expected):
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise SourceError("artifact_integrity_failed") from exc
     return manifest, sha256(raw).hexdigest()
+
+
+def verify_version_artifact(storage, version):
+    """Check immutable metadata against the exact bytes authorized for this version."""
+    key = f"commerce/{version['tenant_id']}/versions/{version['id']}"
+    if version["artifact_key"] != key:
+        raise SourceError("artifact_integrity_failed")
+    try:
+        directory = private_path(storage, key)
+        manifest_path = private_path(directory, MANIFEST)
+        raw = manifest_path.read_bytes()
+        if sha256(raw).hexdigest() != version["manifest_sha256"]:
+            raise SourceError("artifact_integrity_failed")
+        manifest = json.loads(raw)
+        if manifest != version["manifest"] or manifest["version_id"] != str(version["id"]):
+            raise SourceError("artifact_integrity_failed")
+        parquet = private_path(directory, PARQUET)
+        entry = manifest["files"][PARQUET]
+        if parquet.stat().st_size != entry["size_bytes"] or digest_file(parquet) != entry["sha256"]:
+            raise SourceError("artifact_integrity_failed")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise SourceError("artifact_integrity_failed") from exc
+    return manifest

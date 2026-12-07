@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   ApiError, api, csrf, errorText, get, post, problem, scope,
   type Accepted, type Dataset, type Identity, type Job, type Mapping, type Membership,
-  type Page, type Preview, type Sheet, type Upload, type Version,
+  type Finding, type Page, type Preview, type Publication, type Sheet, type Upload, type Version, type VersionDetail,
 } from './workbench-api';
 import './workbench.css';
 
@@ -29,7 +29,10 @@ function useRead<T>(path: string | null) {
     request.current = controller;
     try {
       const result = await get<T>(path, controller.signal);
-      if (!controller.signal.aborted) { setData(result); setError(undefined); }
+      if (!controller.signal.aborted) {
+        setData(result); setError(undefined);
+        return result;
+      }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause);
     }
@@ -59,7 +62,7 @@ function useForm() {
     if (retry.current?.payload !== encoded) retry.current = { payload: encoded, key: crypto.randomUUID() };
     return retry.current.key;
   };
-  return { busy, error, run, key };
+  return { busy, error, run, key, clearError: () => setError(undefined) };
 }
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
@@ -297,7 +300,7 @@ function ImportPage({ tenant, datasetId, canWrite }: { tenant: string; datasetId
           <More cursor={uploads.data?.next_cursor} onMore={setCursor} />
           {cursor && <button className="text-button" onClick={() => setCursor(undefined)}>First page</button>}
         </Panel>
-        <Panel title="Version candidates"><Notice error={versions.error} retry={versions.refresh} />
+        <Panel title="Versions"><Notice error={versions.error} retry={versions.refresh} />
           <ul className="record-list">{versions.data?.items.map(item => <li key={item.id}>
             <a href={`${scope(tenant)}/datasets/${datasetId}/versions/${item.id}/review`}>{dateTime(item.created_at)}</a><span>{human(item.state)}</span>
           </li>)}</ul>
@@ -305,6 +308,7 @@ function ImportPage({ tenant, datasetId, canWrite }: { tenant: string; datasetId
           <More cursor={versions.data?.next_cursor} onMore={setVersionCursor} />
           {versionCursor && <button className="text-button" onClick={() => setVersionCursor(undefined)}>First page</button>}
         </Panel>
+        <PublicationHistory tenant={tenant} dataset={source.data} />
       </div>
     </div>}
   </>;
@@ -505,27 +509,182 @@ function MappingPage({ tenant, uploadId, canWrite }: { tenant: string; uploadId:
   </>;
 }
 
-function Candidate({ tenant, dataset, versionId }: { tenant: string; dataset: string; versionId: string }) {
-  const resource = useRead<Version>(`${api(tenant)}/versions/${versionId}`);
+function reviewLink(tenant: string, dataset: string, version: string) {
+  return `${scope(tenant)}/datasets/${dataset}/versions/${version}/review`;
+}
+
+function PublicationHistory({ tenant, dataset }: { tenant: string; dataset: Dataset }) {
+  const [cursor, setCursor] = useState<string>();
+  const history = useRead<Page<Publication>>(`${api(tenant)}/datasets/${dataset.id}/publications${cursor ? `?cursor=${cursor}` : ''}`);
+  return <Panel title="Publication history">
+    <Notice error={history.error} retry={history.refresh} />
+    {dataset.current_version_id && <p><a href={reviewLink(tenant, dataset.id, dataset.current_version_id)}>Open current publication</a></p>}
+    {!history.error && !history.data && <p role="status">Loading history…</p>}
+    {history.data?.items.length === 0 && <p className="muted">No publications yet.</p>}
+    <ul className="record-list">{history.data?.items.map(item => <li key={item.id}><div>
+      <a href={reviewLink(tenant, dataset.id, item.version_id)}>Publication revision {item.revision}</a>
+      <p className="muted small">{dateTime(item.published_at)}</p><p>{item.reason}</p>
+    </div></li>)}</ul>
+    <More cursor={history.data?.next_cursor} onMore={setCursor} />
+    {cursor && <button className="text-button" onClick={() => setCursor(undefined)}>First page</button>}
+  </Panel>;
+}
+
+function WarningReview({ path, finding, onReviewed }: { path: string; finding: Finding; onReviewed: () => void }) {
+  const form = useForm();
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = new FormData(event.currentTarget).get('reason');
+    const payload = { finding_id: finding.id, reason };
+    void form.run(async () => {
+      await post(path, payload, form.key(payload));
+      onReviewed();
+    });
+  }
+  return <form className="stack" onSubmit={submit}>
+    <Notice error={form.error} />
+    <label>Reason for acknowledging {human(finding.rule_code)}
+      <textarea name="reason" minLength={10} maxLength={2000} required rows={2} />
+    </label>
+    <button disabled={form.busy}>Acknowledge warning</button>
+  </form>;
+}
+
+function QualityFindings({ tenant, version, canReview, onReviewed, currency }: {
+  tenant: string; version: VersionDetail; canReview: boolean; onReviewed: () => void; currency: string;
+}) {
+  const [cursor, setCursor] = useState<string>();
+  const path = `${api(tenant)}/versions/${version.id}`;
+  const findings = useRead<Page<Finding>>(`${path}/findings${cursor ? `?cursor=${cursor}` : ''}`);
+  return <Panel title="Quality findings">
+    <p>{version.blocking_findings} blocking findings · {version.pending_warnings} warnings awaiting acknowledgment</p>
+    {!!version.blocking_findings && <p>Correct the mapping or upload and build another candidate to resolve blocking findings.</p>}
+    <Notice error={findings.error} retry={findings.refresh} />
+    {!findings.error && !findings.data && <p role="status">Loading findings…</p>}
+    {findings.data?.items.length === 0 && <p className="muted">No quality findings on this page.</p>}
+    <ul className="record-list quality-list">{findings.data?.items.map(item => <li key={item.id}><div>
+      <h3>{item.message}</h3>
+      <p className="muted">{item.severity === 'error' ? 'Blocking' : item.severity === 'warning' ? 'Warning' : 'Information'} · {
+        item.affected_days === null ? `${item.affected_rows.toLocaleString()} ${item.affected_rows === 1 ? 'row' : 'rows'}` :
+          `${item.affected_days.toLocaleString()} ${item.affected_days === 1 ? 'day' : 'days'}`}
+        {item.parseable_amount !== null && ` · ${item.parseable_amount} ${currency} affected`}</p>
+      {item.examples.length > 0 && <p className="muted small">Source examples · {item.examples.map(example =>
+        `${example.sheet_name || 'CSV'} row ${example.source_row_number}`).join(', ')}</p>}
+      {item.review && <p>Acknowledged {dateTime(item.review.reviewed_at)} · {item.review.reason}</p>}
+      {canReview && version.state === 'review' && item.severity === 'warning' && !item.acknowledged &&
+        <WarningReview path={`${path}/reviews`} finding={item}
+          onReviewed={() => { void findings.refresh(); onReviewed(); }} />}
+    </div></li>)}</ul>
+    <More cursor={findings.data?.next_cursor} onMore={setCursor} />
+    {cursor && <button className="text-button" onClick={() => setCursor(undefined)}>First page</button>}
+  </Panel>;
+}
+
+function Reconciliation({ version, current, currency, timezone }: {
+  version: VersionDetail; current?: VersionDetail; currency: string; timezone: string | null;
+}) {
+  const summary = version.reconciliation!;
+  const previous = current?.reconciliation;
+  const values = [
+    ['Source rows', version.source_rows, current?.source_rows], ['Sale rows', summary.sale_rows, previous?.sale_rows],
+    ['Return rows', summary.return_rows, previous?.return_rows], ['Excluded rows', version.excluded_rows, current?.excluded_rows],
+    ['Unparseable rows', version.unparseable_rows, current?.unparseable_rows],
+    ['Raw signed amount', summary.raw_signed_amount, previous?.raw_signed_amount],
+    ['Accepted sales', summary.accepted_sales_amount, previous?.accepted_sales_amount],
+    ['Signed returns', summary.accepted_returns_amount, previous?.accepted_returns_amount],
+    ['Excluded parseable amount', summary.excluded_parseable_amount, previous?.excluded_parseable_amount],
+    ['Reconciliation difference', version.reconciliation_difference, current?.reconciliation_difference],
+  ];
+  return <Panel title="Exact reconciliation">
+    <p className="muted">{currency} · {timezone ?? 'Source timezone unknown'} · {version.coverage.complete_from} to {version.coverage.complete_to}</p>
+    <p className="muted">Missing days: {human(version.coverage.missing_day_policy)}. Explicit unknown days: {version.coverage.unknown_dates.length}.</p>
+    {current && <p className="muted">Current publication has {current.blocking_findings} blocking findings and {current.pending_warnings} warnings awaiting acknowledgment. Coverage runs {current.coverage.complete_from} to {current.coverage.complete_to}.</p>}
+    <div className="table-wrap" role="region" aria-label="Exact reconciliation table" tabIndex={0}><table className="reconciliation-table">
+      <thead><tr><th scope="col">Measure</th><th scope="col">Selected version</th>{current && <th scope="col">Current publication</th>}</tr></thead>
+      <tbody>{values.map(([label, value, prior]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td>{current && <td>{prior}</td>}</tr>)}</tbody>
+    </table></div>
+    <div className="digest small"><strong>Manifest SHA-256</strong><p><code>{version.manifest_sha256}</code></p></div>
+  </Panel>;
+}
+
+function PublishVersion({ tenant, dataset, version, datasetUnavailable, refresh }: {
+  tenant: string; dataset: Dataset; version: VersionDetail; datasetUnavailable: boolean; refresh: () => Promise<boolean>;
+}) {
+  const form = useForm();
+  const [message, setMessage] = useState('');
+  const [requiresRefresh, setRequiresRefresh] = useState(false);
+  const rollback = version.was_published;
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const reason = new FormData(event.currentTarget).get('reason');
+    const payload = { version_id: version.id, expected_revision: dataset.revision, reason };
+    setMessage('');
+    void form.run(async () => {
+      try {
+        const record = await post<Publication>(`${api(tenant)}/datasets/${dataset.id}/publications`, payload, form.key(payload));
+        setMessage(`${rollback ? 'Rollback recorded' : 'Version published'} at revision ${record.revision}.`);
+        await refresh();
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') setRequiresRefresh(true);
+        throw cause;
+      }
+    });
+  }
+  const current = dataset.current_version_id === version.id;
+  return <Panel title="Publication">
+    {message && <p className="good" role="status">{message}</p>}
+    <Notice error={form.error} />
+    {requiresRefresh && <button className="secondary" onClick={async () => {
+      if (await refresh()) {
+        setRequiresRefresh(false);
+        form.clearError();
+      }
+    }}>Refresh publication state</button>}
+    <p>Dataset revision {dataset.revision} · {current ? 'Current publication' :
+      rollback ? 'Earlier publication' : 'Selected version is awaiting publication'}</p>
+    {dataset.current_version_id && !current && <p><a href={reviewLink(tenant, dataset.id, dataset.current_version_id)}>Open current publication</a></p>}
+    {!current && !dataset.archived && !version.blocking_findings && !version.pending_warnings && <form className="stack" onSubmit={submit}>
+      <label>{rollback ? 'Rollback reason' : 'Publication reason'}<textarea name="reason" minLength={5} maxLength={2000} required rows={2} /></label>
+      <button disabled={form.busy || requiresRefresh || datasetUnavailable}>{rollback ? 'Roll back to this version' : 'Publish version'}</button>
+    </form>}
+  </Panel>;
+}
+
+function Candidate({ tenant, dataset, versionId, role }: {
+  tenant: string; dataset: string; versionId: string; role: Membership['role'];
+}) {
+  const resource = useRead<VersionDetail>(`${api(tenant)}/versions/${versionId}`);
+  const parent = useRead<Dataset>(`${api(tenant)}/datasets/${dataset}`);
   const version = resource.data;
+  const currentId = parent.data?.current_version_id;
+  const comparison = useRead<VersionDetail>(currentId && currentId !== versionId && version?.reconciliation ?
+    `${api(tenant)}/versions/${currentId}` : null);
+  const current = !comparison.error && currentId !== versionId && comparison.data?.id === currentId
+    ? comparison.data : undefined;
   const job = useJob(tenant, version?.dataset_id === dataset ? version.job_id : null);
   useEffect(() => { if (terminal(job.data?.status)) void resource.refresh(); }, [job.data?.status, resource.refresh]);
   return <><a className="back" href={`${scope(tenant)}/datasets/${dataset}/import`}>Back to imports</a>
-    <h1>Version candidate</h1><Notice error={resource.error} retry={resource.refresh} />
+    <h1>Version review</h1><Notice error={resource.error} retry={resource.refresh} />
+    <Notice error={parent.error} retry={parent.refresh} />
+    {resource.error && currentId && currentId !== versionId && <p><a href={reviewLink(tenant, dataset, currentId)}>Open current publication</a></p>}
     {!version && !resource.error && <p role="status">Loading candidate…</p>}
     {version && (version.dataset_id !== dataset ? <Notice error="The candidate could not be found in this dataset." /> :
       <div className="stack"><Panel title="Canonical build"><JobState job={job} />
         <a href={`${scope(tenant)}/jobs/${version.job_id}?dataset=${dataset}&version=${version.id}`}>Open build job</a>
       </Panel>
-      {version.state === 'review' && <Panel title="Candidate ready for review">
-        <dl className="stats"><div><dt>Source rows</dt><dd>{version.source_rows}</dd></div>
-          <div><dt>Accepted rows</dt><dd>{version.accepted_rows}</dd></div>
-          <div><dt>Excluded rows</dt><dd>{version.excluded_rows}</dd></div>
-          <div><dt>Unparseable rows</dt><dd>{version.unparseable_rows}</dd></div>
-          <div><dt>Reconciliation difference</dt><dd>{version.reconciliation_difference}</dd></div>
-          <div className="digest"><dt>Manifest SHA-256</dt><dd><code>{version.manifest_sha256}</code></dd></div>
-        </dl>
-      </Panel>}</div>)}
+      {version.reconciliation && parent.data && !resource.error && <>
+        <Notice error={comparison.error} retry={comparison.refresh} />
+        <Reconciliation version={version} current={current}
+          currency={parent.data.currency} timezone={parent.data.timezone_name} />
+        <QualityFindings tenant={tenant} version={version} canReview={role !== 'viewer'}
+          onReviewed={() => void resource.refresh()} currency={parent.data.currency} />
+        {role === 'owner' && <PublishVersion tenant={tenant} dataset={parent.data} version={version}
+          datasetUnavailable={Boolean(parent.error)} refresh={async () => {
+            const [refreshedVersion, refreshedDataset] = await Promise.all([resource.refresh(), parent.refresh()]);
+            return Boolean(refreshedVersion && refreshedDataset);
+          }} />}
+        {role !== 'owner' && currentId === versionId && <p role="status">Current publication at revision {parent.data.revision}.</p>}
+      </>}</div>)}
   </>;
 }
 
@@ -536,7 +695,7 @@ function Workspace({ member, route }: { member: Membership; route: string[] }) {
   if (route.length === 3 && route[0] === 'datasets' && route[2] === 'import')
     return <ImportPage tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
   if (route.length === 5 && route[0] === 'datasets' && route[2] === 'versions' && route[4] === 'review')
-    return <Candidate tenant={tenant} dataset={route[1]} versionId={route[3]} />;
+    return <Candidate tenant={tenant} dataset={route[1]} versionId={route[3]} role={member.role} />;
   if (route.length === 3 && route[0] === 'uploads' && route[2] === 'map')
     return <MappingPage tenant={tenant} uploadId={route[1]} canWrite={canWrite} />;
   if (route.length === 2 && route[0] === 'jobs') return <JobPage tenant={tenant} jobId={route[1]} canWrite={canWrite} />;

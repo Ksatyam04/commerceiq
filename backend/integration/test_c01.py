@@ -25,7 +25,7 @@ AUTH = "/api/v1/auth"
 DATASET = {"name": "Synthetic season", "currency": "USD", "timezone_basis": "unknown", "timezone_name": None}
 
 
-class NativeFoundation(unittest.TestCase):
+class NativeFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.configuration = target()
@@ -95,6 +95,8 @@ class NativeFoundation(unittest.TestCase):
         return self.accepted(client.post(f"{TENANTS}/{tenant}/datasets", headers=self.headers(client, key or uuid4().hex),
                                          json=DATASET), 201)
 
+
+class NativeFoundation(NativeFixture):
     def test_migration_receipt_and_clean_schema_replay(self):
         with connect(self.owner_url) as conn:
             original = baseline_record(conn, "public")

@@ -15,7 +15,7 @@ python -m scripts.project serve
 
 The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. The readiness regressions change privileges, RLS settings and policies only in that disposable schema. The command reads the baseline receipt and runtime grants in the development schema.
 
-Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 if the runtime role lacks required grants for registration, sessions, CSRF, tenants, memberships, idempotency, audit or dataset metadata. It also returns HTTP 503 if the role can write the publication pointer or create objects in the schema, or if tenant isolation policies or RLS are missing or weakened. Press Ctrl+C to stop the API.
+Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 for missing required runtime grants, missing C04 publication guards, schema creation privileges, or missing or weakened tenant isolation. The migrated role can update the publication pointer under its database guards. Only an owner can use the publication API. Press Ctrl+C to stop the API.
 
 ### C01 empty-database check
 
@@ -35,7 +35,7 @@ To run the project-specific authorization checks independently, use the project 
   backend.integration.test_c01.NativeFoundation.test_browser_csrf_session_rotation_expiry_and_revocation -v
 ```
 
-`python -m scripts.project migrate` is the separate migration command. On an empty project schema it installs the baseline and writes its checksummed receipt. With a matching baseline receipt it reapplies the C01 grants. The current development database already has the baseline and grants. The test command leaves its application data intact.
+`python -m scripts.project migrate` is the separate migration command. On an empty project schema it installs the baseline and writes its checksummed receipt. With a matching baseline receipt it reapplies the C01 grants. It then verifies or applies the checksummed C03 and C04 migrations in order. The test command leaves the development application data intact.
 
 Run `python -m scripts.project doctor` for executable discovery. It checks PATH and exits nonzero on missing clients. Use the API readiness endpoint for the database-backed check.
 
@@ -61,3 +61,11 @@ Open [the loopback component checks](http://127.0.0.1:5102/fixtures/) after star
 Run `npm.cmd ci --prefix frontend` from the repository root and then `python -m scripts.project smoke`. The smoke command builds the frontend, starts the API and worker in a disposable PostgreSQL schema, and tests source hashing, two mapping revisions, the bounded preview, artifact reconciliation, worker recovery and tenant isolation with synthetic data. It uses installed Chrome by default. Set `C09_BROWSER_CHANNEL=msedge` to use Edge.
 
 For local exploration, run `python -m scripts.project migrate`, then start `python -m scripts.project serve` and `python -m scripts.project worker` in separate terminals. Open the configured loopback API origin after building the frontend.
+
+## C04 quality review and publication
+
+Migration `003_c04_publication.sql` extends the existing schema. Start the API and worker after applying the migration. In the dataset import screen, open a completed version to inspect exact reconciliation, coverage and findings. Editors and owners can acknowledge individual warnings with a reason. Owners can publish when all reviewable warnings are acknowledged and no blocking findings remain. Open an earlier version from publication history to roll back by entering a new reason. If another tab changes the revision, use **Refresh publication state**, review the updated comparison, and submit again.
+
+If finalizing the Parquet directory fails, resolve the storage error and retry the failed job to build a new candidate. A worker interrupted after file finalization can resume the same candidate when its lease expires and will verify the directory before reusing it. If a review or ready version reports unavailable, restore its exact manifest and Parquet bytes from a verified backup, or publish an earlier verified version or a fresh replacement. A published version ID always identifies the same bytes.
+
+Run `python -m scripts.project test` for the native PostgreSQL suite including quality review authorization, races, rollback and injected recovery failures. Run `python -m scripts.project smoke` for the Chromium workflow with a real API and separate worker process. Both use disposable schemas. Set `C04_CAPTURE=1` for local desktop and mobile screenshots of the synthetic version review.

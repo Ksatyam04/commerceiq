@@ -65,7 +65,7 @@ def connect(database_url: str):
                            options="-c search_path=public,pg_catalog -c timezone=UTC -c statement_timeout=5000")
 
 
-def runtime_ready(conn) -> bool:
+def runtime_ready(conn, *, publication=False) -> bool:
     # Membership lookup is an identity gateway that runs before tenant binding.
     return conn.execute("""
         SELECT coalesce(
@@ -98,7 +98,7 @@ def runtime_ready(conn) -> bool:
                     ('timezone_name', 'INSERT', true), ('created_by', 'INSERT', true),
                     ('name', 'UPDATE', true), ('revision', 'UPDATE', true),
                     ('archived', 'UPDATE', true),
-                    ('current_version_id', 'INSERT', false), ('current_version_id', 'UPDATE', false)
+                    ('current_version_id', 'INSERT', false), ('current_version_id', 'UPDATE', %s)
                 ) AS required(column_name, privilege, allowed)
                 WHERE has_column_privilege(to_regclass('commerce_datasets'), column_name, privilege)
                       IS DISTINCT FROM allowed
@@ -139,7 +139,7 @@ def runtime_ready(conn) -> bool:
                   AND pg_has_role(relowner, 'MEMBER')
             ), false
         ) AS ready
-    """, (TENANT_POLICY_EXPRESSION, TENANT_POLICY_EXPRESSION)).fetchone()["ready"]
+    """, (publication, TENANT_POLICY_EXPRESSION, TENANT_POLICY_EXPRESSION)).fetchone()["ready"]
 
 
 def bind_tenant(conn, tenant_id: UUID) -> None:
@@ -163,4 +163,21 @@ def ingestion_ready(conn) -> bool:
             SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('commerce_uploads')
                 AND attname = 'encoding' AND NOT attisdropped
         ) AND has_sequence_privilege(to_regclass('tenant_events_id_seq'), 'USAGE') AS ready
+    """).fetchone()["ready"]
+
+
+def publication_ready(conn) -> bool:
+    return conn.execute("""
+        SELECT coalesce(
+            has_table_privilege(to_regclass('commerce_quality_reviews'), 'INSERT')
+            AND has_table_privilege(to_regclass('commerce_publications'), 'SELECT')
+            AND has_table_privilege(to_regclass('commerce_publications'), 'INSERT')
+            AND has_column_privilege(to_regclass('commerce_versions'), 'ready_at', 'UPDATE')
+            AND (SELECT count(*) = 4 FROM pg_trigger
+                 WHERE (tgrelid, tgname::text) IN (
+                    (to_regclass('commerce_quality_reviews'), 'commerce_warning_review'),
+                    (to_regclass('commerce_versions'), 'commerce_ready_quality_gate'),
+                    (to_regclass('commerce_versions'), 'commerce_ready_insert_gate'),
+                    (to_regclass('commerce_datasets'), 'commerce_pointer_history')
+                 ) AND tgenabled IN ('O', 'A')), false) AS ready
     """).fetchone()["ready"]

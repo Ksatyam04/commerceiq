@@ -48,6 +48,14 @@ def audit(conn, request: Request, tenant_id: UUID, actor: UUID, action: str, kin
     """, (tenant_id, actor, action, kind, resource_id, request.state.trace_id))
 
 
+def emit_tenant_event(conn, tenant_id, topic, payload):
+    # Serialize event ID assignment with commit order for this tenant's SSE cursor.
+    advisory_lock(conn, f"ingestion-events:{tenant_id}")
+    conn.execute("""
+        INSERT INTO tenant_events (tenant_id, topic, payload) VALUES (%s, %s, %s)
+    """, (tenant_id, topic, Jsonb(payload)))
+
+
 def idempotent(conn, tenant_id: UUID, actor: UUID, operation: str, key: str, payload, status: int, write,
                *, replay_flag=False):
     scope = (tenant_id, actor, operation, key)
