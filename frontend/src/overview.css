@@ -1,0 +1,38 @@
+.overview { gap: 22px; }
+.overview-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px 24px; }
+.overview-heading h1 { margin-bottom: 7px; }
+.overview-link { padding-block: 8px; }
+.version-select { max-width: 28rem; }
+.version-select .actions:empty { display: none; }
+.analysis-provenance { margin-top: 14px; overflow-wrap: anywhere; }
+.analysis-note { padding: 10px 12px; background: #eef4f3; border-radius: 6px; margin-block: 8px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.kpi-card { display: flex; flex-direction: column; gap: 7px; background: var(--paper); border: 1px solid var(--edge);
+  border-radius: 8px; padding: clamp(14px, 1.5vw, 22px); min-width: 0; }
+.kpi-card h3 { font-size: 1rem; line-height: 1.3; }
+.kpi-card p { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+.kpi-card .kpi-value { color: var(--ink); font-size: clamp(1.5rem, 2.4vw, 2.4rem); line-height: 1.14;
+  font-variant-numeric: tabular-nums; letter-spacing: -.035em; font-weight: 680; }
+.key-kpi { background: #e9f4f0; border-color: #81aea3; }
+.kpi-card .return-value { color: #8d3c24; }
+.kpi-card .metric-support { font-size: .875rem; font-weight: 620; }
+.kpi-card button { align-self: start; margin-top: auto; margin-inline-start: -7px; }
+.concentration { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.concentration dt { color: var(--muted); font-size: .875rem; }
+.concentration dd { font-variant-numeric: tabular-nums; font-size: 1.125rem; margin: 0; font-weight: 680; overflow-wrap: anywhere; }
+.analysis-detail { scroll-margin-top: 12px; }
+.analysis-detail nav { gap: 8px; }
+.analysis-detail nav button[aria-pressed='true'] { color: white; background: var(--accent); }
+.analysis-detail .cq-bars { max-height: 26rem; overflow: auto; }
+.analysis-table { margin-block: 12px 0; }
+.analysis-table .numeric { text-align: right; white-space: nowrap; }
+.analysis-table th { min-width: 7rem; }
+.analysis-table th button { text-align: left; }
+.analysis-table th code { display: block; font-weight: 400; }
+.analysis-table td { max-width: 24ch; }
+.row-controls { align-items: end; }
+.line-rules { display: block; color: var(--muted); }
+.row-pagination { margin-top: 12px; }
+
+@media (max-width: 980px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .kpi-grid { grid-template-columns: minmax(0, 1fr); } }

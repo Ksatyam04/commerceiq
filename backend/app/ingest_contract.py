@@ -112,7 +112,7 @@ class UploadPage(Output):
     next_cursor: UUID | None
 
 
-class SourceRow(Output):
+class NormalizedRow(Output):
     upload_id: UUID
     sheet_name: str
     source_row_number: int
@@ -126,6 +126,9 @@ class SourceRow(Output):
     country: str | None
     bucket: Bucket
     rule_codes: list[str]
+
+
+class SourceRow(NormalizedRow):
     original: dict[str, str | None]
 
 

@@ -34,7 +34,7 @@ WORKBOOK = zip_parts(book_parts({"Retail": [
 ]}))
 
 
-class NativePublication(NativeFixture):
+class PublicationFixture(NativeFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -85,9 +85,9 @@ class NativePublication(NativeFixture):
                                          files={"file": (filename, data)}), 202)
         self.assertTrue(self.run_job())
         self.assertEqual(self.job(upload["job_id"])["status"], "succeeded")
-        fields = ("invoice_id", "product_id", "event_local", "quantity", "unit_price", "customer_id", "currency")
+        fields = ("invoice_id", "product_id", "event_local", "quantity", "unit_price", "customer_id", "currency", "country")
         mapping = self.accepted(self.post(client, f"{self.prefix}/uploads/{upload['resource_id']}/mappings", {
-            "sheet_name": sheet, "field_map": dict(zip(fields, headers)),
+            "sheet_name": sheet, "field_map": {field: header for field, header in zip(fields, headers) if header},
             "parse_options": {"date_format": "ISO8601", "decimal_separator": ".", "thousands_separator": None,
                               "encoding": "utf-8-sig", "delimiter": ",", "header_row": 1},
             "semantic_rules": {"cancellation_prefixes": ["C"], "transaction_type_values": {},
@@ -98,15 +98,15 @@ class NativePublication(NativeFixture):
         self.assertTrue(preview["rows"])
         return mapping["id"]
 
-    def queue(self, mapping):
+    def queue(self, mapping, coverage=None):
         return self.accepted(self.post(self.owner, self.dataset_path + "/versions", {
             "mapping_ids": [mapping], "source_mode": "replacement", "base_version_id": None,
-            "coverage": {"complete_from": "2026-02-12", "complete_to": "2026-02-13", "unknown_dates": [],
+            "coverage": coverage or {"complete_from": "2026-02-12", "complete_to": "2026-02-13", "unknown_dates": [],
                          "missing_day_policy": "unknown", "assertion": "Synthetic fixture observed on February 12."},
         }), 202)
 
-    def build(self, mapping):
-        candidate = self.queue(mapping)
+    def build(self, mapping, coverage=None):
+        candidate = self.queue(mapping, coverage)
         self.assertTrue(self.run_job())
         job = self.job(candidate["job_id"])
         self.assertEqual(job["status"], "succeeded", str((job["stage"], job["error_code"])))
@@ -146,6 +146,8 @@ class NativePublication(NativeFixture):
         for finding in self.findings(version, severity="warning")["items"]:
             self.accepted(self.acknowledge(client or self.owner, version, finding["id"]), 201)
 
+
+class NativePublication(PublicationFixture):
     def test_exact_reconciliation_review_policy_and_authorization(self):
         self.accepted(self.owner.get("/health/ready"), 200)
         editor, editor_user, _ = self.account()

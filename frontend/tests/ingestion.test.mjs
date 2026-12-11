@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -75,7 +75,7 @@ function ownedSyntheticCsv(count) {
   return Buffer.from(records.join('\n') + '\n');
 }
 
-test('Native upload, quality review, worker recovery, publication and rollback', { timeout: 240000 }, async (t) => {
+test('Native upload, recovery, publication, rollback and versioned analytics', { timeout: 300000 }, async (t) => {
   let apiProc, worker, browser;
   t.after(async () => {
     await browser?.close();
@@ -296,7 +296,15 @@ test('Native upload, quality review, worker recovery, publication and rollback',
   await page.keyboard.press('Enter');
   await page.getByText('Version published at revision 1.').waitFor();
 
-  const nextFile = Buffer.from('Receipt,Product,Day,Count,Rate\nF01,S3,2026-02-12,3,2.100001\n');
+  const retailRows = JSON.parse(await readFile(resolve(root, 'backend/integration/c05_retail.json'), 'utf8'));
+  for (const row of retailRows) {
+    assert.ok(row.length === retailRows[0].length);
+    assert.ok(row.every(cell => typeof cell === 'string' && !/[,"\r\n]/.test(cell)));
+  }
+  // Preserve the source hash shared with the native SQL tests.
+  const nextFile = Buffer.from(retailRows.map(row => row.join(',')).join('\n') + '\r\n');
+  assert.equal(createHash('sha256').update(nextFile).digest('hex'),
+    'acef4a11222f9c1cbe9eeef9414822ce095ea655be6ba1ce41a0ee57a0e31861');
   const next = await ok(await api.post(uploadPath, { headers: await headers(api, origin),
     multipart: { encoding: 'utf-8-sig', file: { name: 'fresh-snapshot.csv', mimeType: 'text/csv', buffer: nextFile } },
   }), 202);
@@ -304,13 +312,17 @@ test('Native upload, quality review, worker recovery, publication and rollback',
   const mapped = await ok(await api.post(`${prefix}/uploads/${next.resource_id}/mappings`, {
     headers: await headers(api, origin),
     data: { ...Object.fromEntries(['sheet_name', 'parse_options', 'semantic_rules'].map(k => [k, revisions[1][k]])),
-      field_map: { invoice_id: 'Receipt', product_id: 'Product', event_local: 'Day', quantity: 'Count', unit_price: 'Rate' } },
+      field_map: { invoice_id: 'Ticket', product_id: 'Item', event_local: 'Date', quantity: 'Units', unit_price: 'Price',
+        customer_id: 'Buyer', country: 'Country' } },
   }), 201);
   const replacement = await ok(await api.post(`${datasetPath}/versions`, { headers: await headers(api, origin),
-    data: { mapping_ids: [mapped.id], source_mode: 'replacement', base_version_id: null, coverage: candidate.coverage },
+    data: { mapping_ids: [mapped.id], source_mode: 'replacement', base_version_id: null, coverage: {
+      complete_from: '2026-01-01', complete_to: '2026-03-31', missing_day_policy: 'observed_zero',
+      unknown_dates: ['2026-03-11'], assertion: 'Synthetic complete days except March 11.',
+    } },
   }), 202);
   await page.goto(reviewUrl(replacement.resource_id));
-  await page.getByText('6.3000030000', { exact: true }).first().waitFor();
+  await page.getByText('87.0000000000', { exact: true }).first().waitFor();
   await page.getByRole('columnheader', { name: 'Current publication' }).waitFor();
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({ width, height });
@@ -323,8 +335,13 @@ test('Native upload, quality review, worker recovery, publication and rollback',
       await page.screenshot({ path: resolve(screenshots, `review-${width}.png`), fullPage: true });
     }
   }
-  await page.getByLabel('Reason for acknowledging missing customer id').fill('The valid sale is anonymous and stays in sales.');
-  await page.getByRole('button', { name: 'Acknowledge warning' }).click();
+  const freshWarnings = (await ok(await api.get(`${prefix}/versions/${replacement.resource_id}/findings?severity=warning`))).items;
+  for (const warning of freshWarnings) {
+    const field = page.getByLabel(`Reason for acknowledging ${warning.rule_code.replaceAll('_', ' ')}`, { exact: true });
+    await field.fill('Reviewed the affected rows and coverage in the synthetic replacement.');
+    await field.locator('..').locator('..').getByRole('button', { name: 'Acknowledge warning' }).click();
+    await field.waitFor({ state: 'detached' });
+  }
   const publicationReason = page.getByLabel('Publication reason');
   const publishButton = page.getByRole('button', { name: 'Publish version' });
   const reason = 'Publish the fresh retail snapshot.';
@@ -361,7 +378,81 @@ test('Native upload, quality review, worker recovery, publication and rollback',
   assert.deepEqual(history.items.map(row => row.version_id), [version, replacement.resource_id, version]);
   assert.deepEqual(history.items.map(row => row.revision), [4, 3, 1]);
   assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
+
+  await page.getByRole('link', { name: 'Explore current publication' }).click();
+  await page.getByRole('heading', { name: 'Sales KPIs' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('version'), version);
+  assert.equal(await page.getByText('89,999.75 USD', { exact: true }).count(), 1);
+  await page.getByRole('option', { name: /Publication 3/ }).waitFor({ state: 'attached' });
+  await page.getByLabel('Published version').selectOption(replacement.resource_id);
+  await page.getByText('83 USD', { exact: true }).waitFor();
+  const cards = page.getByRole('region', { name: 'Sales KPIs' }).getByRole('article');
+  assert.equal(await cards.count(), 8);
+  for (const expected of ['93 USD', '-10 USD', '83 USD', '11', '6', '15.5 USD', '66.67%', '68.82%']) {
+    await cards.getByText(expected, { exact: true }).first().waitFor();
+  }
+  await page.getByText('Missing identity on 1 of 8 paid lines (12.5%).').waitFor();
+  await page.getByRole('button', { name: 'Show data table' }).click();
+  await page.getByRole('row', { name: /2026-02-13.*-10\.0000000000/ }).waitFor();
+  await page.getByRole('button', { name: 'By country' }).click();
+  await page.getByRole('row', { name: /Unknown.*9\.0000000000/ }).waitFor();
+  await page.getByRole('button', { name: 'By product' }).click();
+  await page.getByRole('button', { name: 'Filter by product P' }).click();
+  assert.equal(await page.getByLabel('Product ID').inputValue(), 'P');
+  await page.getByLabel('Country', { exact: true }).fill('US');
+  await page.getByLabel('From date', { exact: true }).fill('2026-02-01');
+  await page.getByLabel('Through date', { exact: true }).fill('2026-02-28');
+  await page.getByRole('button', { name: 'Apply filters' }).press('Enter');
+  await page.getByText('10 USD', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Cohorts', exact: true }).click();
+  await page.getByRole('row', { name: '2026-01 1 2 1 28 / 28 50%' }).waitFor();
+  await page.getByRole('row', { name: '2026-02 0 1 0 28 / 28 0%' }).waitFor();
+  await page.reload();
+  await page.getByRole('row', { name: '2026-01 1 2 1 28 / 28 50%' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('version'), replacement.resource_id);
+  assert.equal(await page.getByLabel('Country', { exact: true }).inputValue(), 'US');
+  const sourceRequest = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rows'));
+  await page.getByRole('button', { name: 'Inspect rows for Net observed sales' }).press('Enter');
+  const sourceResult = await ok(await sourceRequest);
+  assert.deepEqual(sourceResult.items.map(row => row.source_row_number), [6, 9]);
+  const sourceRows = page.getByRole('region', { name: 'Normalized source rows' }).getByRole('row');
+  for (const [line, invoice, amount] of [[6, 'T3', '20.0000000000'], [9, 'R1', '-10.0000000000']]) {
+    const row = sourceRows.filter({ has: page.getByText(`CSV row ${line}`, { exact: true }) });
+    await row.getByRole('cell', { name: invoice, exact: true }).waitFor();
+    await row.getByRole('cell', { name: amount, exact: true }).waitFor();
+  }
+  assert.equal(await sourceRows.count(), 3);
+  await page.getByRole('button', { name: 'Excluded parseable' }).click();
+  const excluded = sourceRows.filter({ has: page.getByText('CSV row 11', { exact: true }) });
+  await excluded.getByRole('cell', { name: 'C1', exact: true }).waitFor();
+  await excluded.getByRole('cell', { name: '4.0000000000', exact: true }).waitFor();
+  await page.getByLabel('Product ID').fill('unknown-product');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await page.getByText('No qualifying rows for these filters.', { exact: true }).waitFor();
+  await page.getByText('No source rows for these filters and bucket.').waitFor();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.getByText('83 USD', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Cohorts', exact: true }).click();
+  await page.getByRole('row', { name: '2026-01 2 2 1 30 / 31 Not defined' }).waitFor();
+  for (const [width, height] of [[1440, 900], [1920, 1080], [768, 1024], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.C05_CAPTURE === '1') {
+      const screenshots = resolve('test-results/c05');
+      await mkdir(screenshots, { recursive: true });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: resolve(screenshots, `overview-${width}.png`) });
+      if (width === 1440 || width === 390) {
+        await page.getByRole('heading', { name: 'Customer cohorts' }).scrollIntoViewIfNeeded();
+        await page.screenshot({ path: resolve(screenshots, `cohorts-${width}.png`) });
+      }
+    }
+  }
+  await viewer.goto(page.url());
+  await viewer.getByText('83 USD', { exact: true }).waitFor();
+  assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
   assert.deepEqual(browserErrors, []);
   console.log(`Native PostgreSQL / Chrome ${browser.version()} reconciled ${count} rows with exact decimals. Reload recovered persisted build stage and the new worker finished attempt 2.`);
   console.log('Reviewed warnings, published two snapshots, explicitly resubmitted after a revision conflict, then rolled back at revision 4.');
+  console.log('Rendered eight KPI cards from an earlier publication with shared filters. Verified fixed cohorts, coverage gaps, exact row lineage, empty results and viewer access at desktop and mobile widths.');
 });

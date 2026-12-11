@@ -69,3 +69,17 @@ Migration `003_c04_publication.sql` extends the existing schema. Start the API a
 If finalizing the Parquet directory fails, resolve the storage error and retry the failed job to build a new candidate. A worker interrupted after file finalization can resume the same candidate when its lease expires and will verify the directory before reusing it. If a review or ready version reports unavailable, restore its exact manifest and Parquet bytes from a verified backup, or publish an earlier verified version or a fresh replacement. A published version ID always identifies the same bytes.
 
 Run `python -m scripts.project test` for the native PostgreSQL suite including quality review authorization, races, rollback and injected recovery failures. Run `python -m scripts.project smoke` for the Chromium workflow with a real API and separate worker process. Both use disposable schemas. Set `C04_CAPTURE=1` for local desktop and mobile screenshots of the synthetic version review.
+
+## C05 versioned sales and cohorts
+
+Open **Explore current publication** from dataset imports. The overview pins that version. Use **Published version** to open earlier snapshots and **Apply filters** to share an inclusive source-local date range, exact product ID and exact country across all views. The daily chart has an exact data table. The cohort table shows the original cohort size, matching active customers and observed days. Use **Inspect rows** on a sales KPI or a reconciliation bucket to trace exact amounts back to upload, sheet and physical row.
+
+From the repository root, run `python -m scripts.project test` for the native API checks. The C05 authorization and artifact check can also run independently under the runtime login.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest backend.integration.test_c05.NativeAnalytics.test_ready_only_authorization_and_immutable_replacement -v
+$env:C05_CAPTURE = '1'
+python -m scripts.project smoke
+```
+
+The browser command uses the installed browser, real API and separate worker with disposable PostgreSQL schemas and synthetic files. With capture enabled, it writes local screenshots to `frontend/test-results/c05/`. The [SQL catalog](../../reports/sql/query-catalog.md) names the input, queries and expected results.

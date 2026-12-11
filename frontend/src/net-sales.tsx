@@ -62,7 +62,10 @@ export function NetSales({ analytics }: { analytics: Analytics }) {
       </header>
       <p className="cq-help">Accepted sales plus signed returns, by source-local date ({currency}).</p>
       <p className="cq-range">
-        <time>{filters.date_from}</time> to <time>{filters.date_to}</time> · {qualifying_rows} qualifying rows
+        {filters.date_from || filters.date_to ? <>
+          {filters.date_from ? <time>{filters.date_from}</time> : 'First available date'} to{' '}
+          {filters.date_to ? <time>{filters.date_to}</time> : 'last available date'}
+        </> : 'All source dates'} · {qualifying_rows} qualifying rows
         {filters.product_id !== null && <> · Product {filters.product_id}</>}
         {filters.country !== null && <> · Country {filters.country}</>}
       </p>

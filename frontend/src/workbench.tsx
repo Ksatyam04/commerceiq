@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ApiError, api, csrf, errorText, get, post, problem, scope,
+  ApiError, api, csrf, errorText, post, problem, scope,
   type Accepted, type Dataset, type Identity, type Job, type Mapping, type Membership,
   type Finding, type Page, type Preview, type Publication, type Sheet, type Upload, type Version, type VersionDetail,
 } from './workbench-api';
 import './workbench.css';
+import { Notice, Panel, useRead } from './workbench-ui';
+import { Overview, overviewLink } from './overview';
 
 const stages: Record<string, string> = {
   queued: 'Waiting for worker', verifying_source: 'Verifying original bytes', profiling: 'Reading source profile',
@@ -17,34 +19,6 @@ const stages: Record<string, string> = {
 const terminal = (state?: string) => Boolean(state && ['succeeded', 'failed', 'dead_letter', 'cancelled'].includes(state));
 const human = (value: string) => value.replaceAll('_', ' ').toLowerCase();
 const dateTime = (value: string) => new Date(value).toLocaleString();
-
-function useRead<T>(path: string | null) {
-  const [data, setData] = useState<T>();
-  const [error, setError] = useState<unknown>();
-  const request = useRef<AbortController | null>(null);
-  const refresh = useCallback(async () => {
-    if (!path) return;
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    try {
-      const result = await get<T>(path, controller.signal);
-      if (!controller.signal.aborted) {
-        setData(result); setError(undefined);
-        return result;
-      }
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(cause);
-    }
-  }, [path]);
-  useEffect(() => {
-    setData(undefined);
-    setError(undefined);
-    void refresh();
-    return () => request.current?.abort();
-  }, [refresh]);
-  return { data, error, refresh };
-}
 
 function useForm() {
   const [busy, setBusy] = useState(false);
@@ -63,16 +37,6 @@ function useForm() {
     return retry.current.key;
   };
   return { busy, error, run, key, clearError: () => setError(undefined) };
-}
-
-function Panel({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="work-panel"><h2>{title}</h2>{children}</section>;
-}
-
-function Notice({ error, retry }: { error: unknown; retry?: () => void }) {
-  if (!error) return null;
-  return <div className="notice" role="alert">{typeof error === 'string' ? error : errorText(error)}
-    {retry && <button className="secondary" onClick={retry}>Try again</button>}</div>;
 }
 
 function Account({ onSignedIn }: { onSignedIn: () => void }) {
@@ -144,7 +108,8 @@ function Datasets({ tenant, canWrite }: { tenant: string; canWrite: boolean }) {
       <Notice error={list.error} retry={list.refresh} />
       {!list.data && !list.error && <p role="status">Loading datasets…</p>}
       <ul className="record-list">{list.data?.items.map(item => <li key={item.id}>
-        <a href={`${scope(tenant)}/datasets/${item.id}/import`}>{item.name}</a><span>{item.currency} · {item.archived ? 'Archived' : (item.timezone_name ?? 'Unknown timezone')}</span>
+        <a href={item.current_version_id ? overviewLink(tenant, item.id, item.current_version_id) : `${scope(tenant)}/datasets/${item.id}/import`}>{item.name}</a>
+        <span>{item.currency} · {item.archived ? 'Archived' : (item.timezone_name ?? 'Unknown timezone')}</span>
       </li>)}</ul>
       {list.data?.items.length === 0 && <p className="muted">No datasets on this page.</p>}
       <More cursor={list.data?.next_cursor} onMore={setCursor} />
@@ -518,7 +483,10 @@ function PublicationHistory({ tenant, dataset }: { tenant: string; dataset: Data
   const history = useRead<Page<Publication>>(`${api(tenant)}/datasets/${dataset.id}/publications${cursor ? `?cursor=${cursor}` : ''}`);
   return <Panel title="Publication history">
     <Notice error={history.error} retry={history.refresh} />
-    {dataset.current_version_id && <p><a href={reviewLink(tenant, dataset.id, dataset.current_version_id)}>Open current publication</a></p>}
+    {dataset.current_version_id && <p className="actions">
+      <a href={overviewLink(tenant, dataset.id, dataset.current_version_id)}>Explore current publication</a>
+      <a href={reviewLink(tenant, dataset.id, dataset.current_version_id)}>Open current publication</a>
+    </p>}
     {!history.error && !history.data && <p role="status">Loading history…</p>}
     {history.data?.items.length === 0 && <p className="muted">No publications yet.</p>}
     <ul className="record-list">{history.data?.items.map(item => <li key={item.id}><div>
@@ -673,6 +641,7 @@ function Candidate({ tenant, dataset, versionId, role }: {
         <a href={`${scope(tenant)}/jobs/${version.job_id}?dataset=${dataset}&version=${version.id}`}>Open build job</a>
       </Panel>
       {version.reconciliation && parent.data && !resource.error && <>
+        {version.state === 'ready' && <p><a href={overviewLink(tenant, dataset, version.id)}>Explore this version</a></p>}
         <Notice error={comparison.error} retry={comparison.refresh} />
         <Reconciliation version={version} current={current}
           currency={parent.data.currency} timezone={parent.data.timezone_name} />
@@ -694,6 +663,8 @@ function Workspace({ member, route }: { member: Membership; route: string[] }) {
   if (route.length === 1 && route[0] === 'datasets') return <Datasets tenant={tenant} canWrite={canWrite} />;
   if (route.length === 3 && route[0] === 'datasets' && route[2] === 'import')
     return <ImportPage tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
+  if (route.length === 3 && route[0] === 'datasets' && route[2] === 'overview')
+    return <Overview tenant={tenant} datasetId={route[1]} />;
   if (route.length === 5 && route[0] === 'datasets' && route[2] === 'versions' && route[4] === 'review')
     return <Candidate tenant={tenant} dataset={route[1]} versionId={route[3]} role={member.role} />;
   if (route.length === 3 && route[0] === 'uploads' && route[2] === 'map')

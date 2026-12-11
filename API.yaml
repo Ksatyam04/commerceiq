@@ -634,12 +634,16 @@ paths:
         required: false
         schema:
           type: string
+          minLength: 1
+          maxLength: 32768
       - &id007
         name: country
         in: query
         required: false
         schema:
           type: string
+          minLength: 1
+          maxLength: 32768
       - name: group_by
         in: query
         required: false
@@ -650,6 +654,7 @@ paths:
           - day
           - product
           - country
+          default: none
       - name: bucket_limit
         in: query
         required: false
@@ -658,8 +663,8 @@ paths:
           minimum: 1
           maximum: 200
           default: 100
-      description: Server-authored allowlisted SQL only; bounded resource/time limits. Read a ready version. Every
-        metric echoes the same version and filters. This endpoint does not accept raw SQL.
+      description: Reads a ready version using bounded server-authored SQL. Date bounds are inclusive source-local
+        dates. Result provenance applies to all metrics and breakdown buckets.
   /api/v1/tenants/{tenant_id}/versions/{version_id}/cohorts:
     parameters:
     - name: tenant_id
@@ -693,6 +698,10 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
       parameters:
+      - *id004
+      - *id005
+      - *id006
+      - *id007
       - name: cohort_from
         in: query
         required: true
@@ -711,6 +720,10 @@ paths:
           minimum: 1
           maximum: 36
           default: 12
+      description: Acquisition bounds select whole months. Membership is determined from the entire ready version.
+        Date, product and country filters select activity against that fixed membership.
+        Coverage uses source dates across all quality buckets and the version's declared observation policy.
+        Retention is null when the selected activity window is empty or incompletely observed.
   /api/v1/tenants/{tenant_id}/versions/{version_id}/rows:
     parameters:
     - name: tenant_id
@@ -754,6 +767,7 @@ paths:
         schema:
           type: string
           enum:
+          - accepted
           - sale
           - return
           - excluded
@@ -763,6 +777,7 @@ paths:
         required: false
         schema:
           type: string
+          maxLength: 4096
       - name: limit
         in: query
         required: false
@@ -776,10 +791,17 @@ paths:
         required: false
         schema:
           type: string
+          minLength: 1
           maxLength: 80
-      description: Source-row cursor is version/filter-bound. Date bounds are optional. When a date bound is supplied,
-        rows with unparseable dates are excluded; omit date bounds to inspect that bucket. rule_code filters a specific
-        quality finding. No arbitrary SQL or filesystem offsets.
+      - name: paid_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+      description: Reads normalized source lineage for a ready version. The cursor binds the session and query scope.
+        Date bounds omit rows with unparseable dates. The accepted bucket combines sales and returns. A rule code
+        selects rows with a specific finding. Paid-only results require positive-priced accepted sale lines.
   /api/v1/tenants/{tenant_id}/versions/{version_id}/exports:
     parameters:
     - name: tenant_id
@@ -2487,6 +2509,8 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Decimal'
           - type: 'null'
+        definition:
+          type: string
         undefined_reason:
           anyOf:
           - type: string
@@ -2496,15 +2520,20 @@ components:
       - value
       - unit
       - denominator
+      - definition
       - undefined_reason
     FilterEcho:
       type: object
       additionalProperties: false
       properties:
         date_from:
-          $ref: '#/components/schemas/Date'
+          anyOf:
+          - $ref: '#/components/schemas/Date'
+          - type: 'null'
         date_to:
-          $ref: '#/components/schemas/Date'
+          anyOf:
+          - $ref: '#/components/schemas/Date'
+          - type: 'null'
         product_id:
           anyOf:
           - type: string
@@ -2541,7 +2570,9 @@ components:
             additionalProperties: false
             properties:
               key:
-                type: string
+                anyOf:
+                - type: string
+                - type: 'null'
               metrics:
                 type: array
                 items:
@@ -2549,9 +2580,26 @@ components:
             required:
             - key
             - metrics
+        group_by:
+          type: string
+          enum: [none, day, product, country]
+        buckets_truncated:
+          type: boolean
         qualifying_rows:
           type: integer
           minimum: 0
+        paid_lines:
+          type: integer
+          minimum: 0
+        anonymous_paid_lines:
+          type: integer
+          minimum: 0
+        missing_identity_share:
+          anyOf:
+          - $ref: '#/components/schemas/Decimal'
+          - type: 'null'
+        reconciliation:
+          $ref: '#/components/schemas/AnalyticsReconciliation'
         warnings:
           type: array
           items:
@@ -2566,17 +2614,71 @@ components:
       - filters
       - metrics
       - buckets
+      - group_by
+      - buckets_truncated
       - qualifying_rows
+      - paid_lines
+      - anonymous_paid_lines
+      - missing_identity_share
+      - reconciliation
       - warnings
       - computed_at
+    AnalyticsReconciliation:
+      type: object
+      additionalProperties: false
+      properties:
+        source_rows:
+          type: integer
+          minimum: 0
+        sale_rows:
+          type: integer
+          minimum: 0
+        return_rows:
+          type: integer
+          minimum: 0
+        excluded_rows:
+          type: integer
+          minimum: 0
+        unparseable_rows:
+          type: integer
+          minimum: 0
+        raw_amount:
+          $ref: '#/components/schemas/Decimal'
+        sales:
+          $ref: '#/components/schemas/Decimal'
+        returns:
+          $ref: '#/components/schemas/Decimal'
+        excluded_amount:
+          $ref: '#/components/schemas/Decimal'
+        reconciliation_difference:
+          $ref: '#/components/schemas/Decimal'
+      required: [source_rows, sale_rows, return_rows, excluded_rows, unparseable_rows, raw_amount,
+        sales, returns, excluded_amount, reconciliation_difference]
     Cohorts:
       type: object
       additionalProperties: false
       properties:
         version_id:
           $ref: '#/components/schemas/UUID'
+        currency:
+          type: string
+        metric_version:
+          type: string
+        filters:
+          $ref: '#/components/schemas/FilterEcho'
+        computed_at:
+          type: string
+          format: date-time
         definition:
           type: string
+        cohort_from:
+          $ref: '#/components/schemas/Date'
+        cohort_to:
+          $ref: '#/components/schemas/Date'
+        max_months:
+          type: integer
+          minimum: 1
+          maximum: 36
         rows:
           type: array
           items:
@@ -2595,6 +2697,12 @@ components:
               active_customers:
                 type: integer
                 minimum: 0
+              observed_days:
+                type: integer
+                minimum: 0
+              window_days:
+                type: integer
+                minimum: 0
               retention:
                 anyOf:
                 - $ref: '#/components/schemas/Decimal'
@@ -2604,6 +2712,8 @@ components:
             - month_index
             - cohort_size
             - active_customers
+            - observed_days
+            - window_days
             - retention
         warnings:
           type: array
@@ -2611,7 +2721,14 @@ components:
             type: string
       required:
       - version_id
+      - currency
+      - metric_version
+      - filters
+      - computed_at
       - definition
+      - cohort_from
+      - cohort_to
+      - max_months
       - rows
       - warnings
     RowPage:
@@ -2628,10 +2745,23 @@ components:
           - type: 'null'
         version_id:
           $ref: '#/components/schemas/UUID'
+        currency:
+          type: string
+        metric_version:
+          type: string
+        filters:
+          $ref: '#/components/schemas/FilterEcho'
+        computed_at:
+          type: string
+          format: date-time
       required:
       - items
       - next_cursor
       - version_id
+      - currency
+      - metric_version
+      - filters
+      - computed_at
       description: Opaque cursor binds version, bucket, filters and source-row tuple; never accepts an arbitrary
         filesystem offset.
     HoldoutCreate:

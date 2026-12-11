@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import auth, datasets, import_routes, job_routes, publication_routes, tenants
+from . import analytics_routes, auth, datasets, import_routes, job_routes, publication_routes, tenants
 from .db import ROOT, Settings, connect, ingestion_ready, publication_ready, runtime_ready
 from .http_contract import Problem
 from .import_files import PRIVATE_ROOT
@@ -112,6 +112,7 @@ def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_
     app.include_router(import_routes.router)
     app.include_router(job_routes.router)
     app.include_router(publication_routes.router)
+    app.include_router(analytics_routes.router)
 
     @app.middleware("http")
     async def response_headers(request, call_next):
