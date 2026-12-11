@@ -28,10 +28,10 @@ def day(offset):
     return (FIRST + timedelta(days=offset)).isoformat()
 
 
-def series(*, final_boost=0, zero_development=False, gap=None, renamed=False):
+def series(*, final_boost=0, zero_development=False, gap=None, renamed=False, length=56):
     product = "renamed" if renamed else "P"
     lines = ["Receipt,Product,Day,Count,Rate"]
-    for offset in range(56):
+    for offset in range(length):
         if offset == gap:
             continue
         units = 1 + offset % 7 + (final_boost if offset >= 49 else 0)
@@ -152,7 +152,11 @@ class NativeForecasting(publication.PublicationFixture):
                 SELECT domain_sha256 FROM portfolio_schema_migrations WHERE revision = '005-c07-forecasting'
             """).fetchone()
             self.assertEqual(receipt["domain_sha256"], checksum(FORECASTING))
-        version = self.snapshot(series())
+        older = self.snapshot(series(length=49), coverage={**self.coverage, "complete_to": day(48)})
+        old_path = self.version_path(older)
+        self.accepted(self.owner.get(old_path + "/analytics"), 200)
+        self.accepted(self.owner.get(old_path + "/rows"), 200)
+        version = self.snapshot(series(), revision=1)
         queued = self.accepted(self.submit(version), 202)
         dev = self.complete(queued)
         points = self.verified_points(dev)
@@ -282,11 +286,13 @@ class NativeForecasting(publication.PublicationFixture):
         self.assertEqual(result["state"], "ready")
 
     def test_prior_source_row_inspection_blocks_final(self):
-        version = self.snapshot(series())
+        # Source rows remain visible outside a declared complete interval.
+        older = self.snapshot(series(length=51), coverage={**self.coverage, "complete_to": day(48)})
+        self.accepted(self.owner.get(self.version_path(older) + "/rows",
+                                      params={"date_from": day(50), "date_to": day(50)}), 200)
+        version = self.snapshot(series(), revision=1)
         report = self.development(version)
         holdout = self.accepted(self.freeze(version, report), 201)
-        self.accepted(self.owner.get(self.version_path(version) + "/rows",
-                                      params={"date_from": day(50), "date_to": day(50)}), 200)
         body = self.body(evaluation_scope="final", holdout_id=holdout["id"],
                          external_exposure={"status": "none_declared", "notes": ""})
         self.denied(self.submit(version, body), 409, "HOLDOUT_EXPOSED")

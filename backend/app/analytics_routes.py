@@ -19,6 +19,10 @@ from .tenants import TENANT_PATH, authorize_tenant
 router = APIRouter(prefix=TENANT_PATH)
 Dimension = Annotated[str | None, Query(min_length=1, max_length=MAX_CELL)]
 RowBucket = Literal["accepted", "sale", "return", "excluded", "unparseable"]
+INSPECTION_DATES = f"""
+    SELECT min(event_local)::DATE AS first_day, max(event_local)::DATE AS last_day
+    FROM read_parquet($1) WHERE {service.FILTERS}
+"""
 
 
 def validate_range(start, end):
@@ -35,25 +39,42 @@ def read_filters(date_from: date | None = None, date_to: date | None = None,
 SharedFilters = Annotated[Filters, Depends(read_filters)]
 
 
-def ready_version(request, tenant_id, version_id, filters=None, access_path=None):
-    with request.app.state.connect() as conn:
-        actor = authorize_tenant(conn, request, tenant_id)
-        version = find_version(conn, tenant_id, version_id)
-        if version["state"] != "ready":
-            raise not_found()
-        if access_path and request.app.state.forecasting:
-            inspect(conn, tenant_id, actor, version_id, filters, access_path)
-    return version
+def ready_version(conn, request, tenant_id, version_id):
+    actor = authorize_tenant(conn, request, tenant_id)
+    version = find_version(conn, tenant_id, version_id)
+    if version["state"] != "ready":
+        raise not_found()
+    return actor, version
+
+
+def read_outcomes(request, conn, actor, version, filters, access_path, *queries):
+    if not request.app.state.forecasting:
+        return service.execute(request.app.state.storage, version, filters, *queries)
+
+    manifest, results = service.execute(request.app.state.storage, version, filters, *queries, (INSPECTION_DATES, []))
+    span, = results.pop()
+    first, last = span["first_day"], span["last_day"]
+    coverage = version["coverage"]
+    declared_first = max(filters.date_from or date.min, date.fromisoformat(coverage["complete_from"]))
+    declared_last = min(filters.date_to or date.max, date.fromisoformat(coverage["complete_to"]))
+    # A covered date can reveal zero sales, and actual rows can be visible outside coverage.
+    if declared_first <= declared_last:
+        first = min(first, declared_first) if first is not None else declared_first
+        last = max(last, declared_last) if last is not None else declared_last
+    if first is not None:
+        inspect(conn, version["tenant_id"], actor, version["id"], Filters(date_from=first, date_to=last), access_path)
+    return manifest, results
 
 
 @router.get("/versions/{version_id}/analytics", response_model=Analytics, operation_id="getAnalytics")
 def get_analytics(request: Request, tenant_id: UUID, version_id: UUID, filters: SharedFilters,
                   group_by: Group = "none", bucket_limit: Annotated[int, Query(ge=1, le=200)] = 100):
-    version = ready_version(request, tenant_id, version_id, filters, "analytics")
     queries = [(service.KPI_QUERIES["none"], [])]
     if group_by != "none":
         queries.append((service.KPI_QUERIES[group_by], [bucket_limit + 1]))
-    manifest, (totals, *groups) = service.execute(request.app.state.storage, version, filters, *queries)
+    with request.app.state.connect() as conn:
+        actor, version = ready_version(conn, request, tenant_id, version_id)
+        manifest, (totals, *groups) = read_outcomes(request, conn, actor, version, filters, "analytics", *queries)
     row = totals[0]
     buckets = groups[0] if groups else []
     truncated = len(buckets) > bucket_limit
@@ -76,7 +97,8 @@ def get_analytics(request: Request, tenant_id: UUID, version_id: UUID, filters: 
 def get_cohorts(request: Request, tenant_id: UUID, version_id: UUID, filters: SharedFilters,
                 cohort_from: date, cohort_to: date, max_months: Annotated[int, Query(ge=1, le=36)] = 12):
     validate_range(cohort_from, cohort_to)
-    version = ready_version(request, tenant_id, version_id)
+    with request.app.state.connect() as conn:
+        _, version = ready_version(conn, request, tenant_id, version_id)
     coverage = version["coverage"]
     params = [cohort_from, cohort_to, max_months, coverage["complete_from"], coverage["complete_to"],
               coverage["missing_day_policy"] == "observed_zero", coverage["unknown_dates"]]
@@ -101,12 +123,13 @@ def get_rows(request: Request, tenant_id: UUID, version_id: UUID, filters: Share
              bucket: RowBucket | None = None, cursor: Annotated[str | None, Query(max_length=4096)] = None,
              limit: Limit = 25, rule_code: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
              paid_only: bool = False):
-    version = ready_version(request, tenant_id, version_id, filters, "rows")
-    token = cookie_token(request, SESSION_COOKIE)
-    scope = [str(tenant_id), str(version_id), filters.model_dump(mode="json"), bucket, rule_code, paid_only]
-    keys = service.read_cursor(cursor, token, scope)
-    params = [bucket, rule_code, *keys, limit + 1, paid_only]
-    manifest, (rows,) = service.execute(request.app.state.storage, version, filters, (service.ROWS_SQL, params))
+    with request.app.state.connect() as conn:
+        actor, version = ready_version(conn, request, tenant_id, version_id)
+        token = cookie_token(request, SESSION_COOKIE)
+        scope = [str(tenant_id), str(version_id), filters.model_dump(mode="json"), bucket, rule_code, paid_only]
+        keys = service.read_cursor(cursor, token, scope)
+        params = [bucket, rule_code, *keys, limit + 1, paid_only]
+        manifest, (rows,) = read_outcomes(request, conn, actor, version, filters, "rows", (service.ROWS_SQL, params))
     cursor_out = service.next_cursor(rows[limit - 1], token, scope) if len(rows) > limit else None
     items = [{key: service.decimal_text(value) if isinstance(value, Decimal) else value
               for key, value in row.items()} for row in rows[:limit]]
