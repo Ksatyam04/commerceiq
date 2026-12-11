@@ -11,8 +11,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import analytics_routes, auth, datasets, import_routes, job_routes, publication_routes, tenants
-from .db import ROOT, Settings, connect, ingestion_ready, publication_ready, runtime_ready
+from . import analytics_routes, auth, datasets, decision_routes, forecast_routes, import_routes, job_routes, publication_routes, tenants
+from .db import ROOT, Settings, connect, decisions_ready, forecasting_ready, ingestion_ready, publication_ready, runtime_ready
 from .http_contract import Problem
 from .import_files import PRIVATE_ROOT
 
@@ -62,9 +62,10 @@ def document_http_contract(app):
         },
     }
     schema["security"] = [{"SessionCookie": []}]
-    owners = {"addMember", "changeMember", "publishVersion"}
+    owners = {"addMember", "changeMember", "publishVersion", "freezeHoldout"}
     writers = {"createDataset", "patchDataset", "uploadFile", "createMapping", "previewMapping",
-               "buildVersion", "cancelJob", "retryJob", "acknowledgeWarning"}
+               "buildVersion", "cancelJob", "retryJob", "acknowledgeWarning", "createScenario",
+               "patchScenario", "createTask", "patchTask", "createExperiment"}
     for path, operations in schema["paths"].items():
         for verb, operation in operations.items():
             responses = operation["responses"]
@@ -98,12 +99,13 @@ def document_http_contract(app):
 
 
 def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_ingestion=False,
-               require_publication=False):
+               require_publication=False, require_decisions=False, require_forecasting=False):
     settings = settings or Settings.local()
     app = FastAPI(title="CommerceIQ", version="0.1.0", redirect_slashes=False)
     app.state.settings = settings
     app.state.connect = connect_db or partial(connect, settings.database_url)
     app.state.storage = storage
+    app.state.forecasting = require_forecasting
     app.state.auth_limit = auth.AuthRateLimit()
     app.state.dummy_hash = auth.PASSWORDS.hash(uuid4().hex)
     app.include_router(auth.router)
@@ -113,6 +115,9 @@ def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_
     app.include_router(job_routes.router)
     app.include_router(publication_routes.router)
     app.include_router(analytics_routes.router)
+    app.include_router(decision_routes.router)
+    if require_forecasting:
+        app.include_router(forecast_routes.router)
 
     @app.middleware("http")
     async def response_headers(request, call_next):
@@ -150,7 +155,9 @@ def create_app(settings=None, *, connect_db=None, storage=PRIVATE_ROOT, require_
             with app.state.connect() as conn:
                 if (runtime_ready(conn, publication=require_publication)
                         and (not require_ingestion or ingestion_ready(conn))
-                        and (not require_publication or publication_ready(conn))):
+                        and (not require_publication or publication_ready(conn))
+                        and (not require_decisions or decisions_ready(conn))
+                        and (not require_forecasting or forecasting_ready(conn))):
                     return {"status": "ok"}
         except psycopg.Error:
             pass

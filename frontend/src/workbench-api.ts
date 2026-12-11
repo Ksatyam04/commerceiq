@@ -28,6 +28,12 @@ export type Job = { id: string; status: string; stage: string; progress: number 
 export type Accepted = { job_id: string; resource_id: string; replayed: boolean };
 export type Page<T> = { items: T[]; next_cursor: string | null };
 
+export async function patch<T>(path: string, body: unknown): Promise<T> {
+  return read<T>(await fetch(path, { method: 'PATCH', headers: {
+    'X-CSRF-Token': await csrf(), 'Content-Type': 'application/json',
+  }, body: JSON.stringify(body) }));
+}
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }

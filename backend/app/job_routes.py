@@ -63,7 +63,7 @@ def cancel_job(request: Request, tenant_id: UUID, job_id: UUID, idempotency_key:
         return idempotent(conn, tenant_id, actor, "job.cancel", idempotency_key, str(job_id), 200, write)
 
 
-def retry_resource(conn, tenant, actor, job):
+def retry_resource(conn, request, tenant, actor, job):
     resource = job["payload"]["resource_id"]
     if job["kind"] == "profile_upload":
         row = conn.execute("""
@@ -79,7 +79,7 @@ def retry_resource(conn, tenant, actor, job):
                 WHERE tenant_id = %s AND id = %s
             """, (accepted["job_id"], tenant, row["id"]))
             return accepted
-    else:
+    elif job["kind"] == "build_version":
         failed = conn.execute("""
             SELECT dataset_id, contract, base_version_id FROM commerce_versions
             WHERE tenant_id = %s AND id = %s AND build_job_id = %s AND state = 'failed'
@@ -92,6 +92,9 @@ def retry_resource(conn, tenant, actor, job):
             """, (tenant, resource)).fetchall()
             return queue_candidate(conn, tenant, actor, failed["dataset_id"], uuid4(),
                                    failed["contract"], inputs, failed["base_version_id"])
+    else:
+        from .forecast_routes import retry_forecast
+        return retry_forecast(conn, request, tenant, actor, job)
     raise Problem(409, "JOB_NOT_RETRYABLE", "The job inputs no longer support a retry.")
 
 
@@ -104,7 +107,7 @@ def retry_job(request: Request, tenant_id: UUID, job_id: UUID, idempotency_key: 
         def write():
             if job["status"] not in ("cancelled", "failed", "dead_letter"):
                 raise Problem(409, "JOB_NOT_RETRYABLE", "Only terminal failed or cancelled jobs can be retried.")
-            accepted = retry_resource(conn, tenant_id, actor, job)
+            accepted = retry_resource(conn, request, tenant_id, actor, job)
             audit(conn, request, tenant_id, actor, "job.retry", "job", accepted["job_id"])
             return accepted
 

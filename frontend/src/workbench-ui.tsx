@@ -1,7 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { errorText, get } from './workbench-api';
 
-export function useRead<T>(path: string | null) {
+export function useForm() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>();
+  const retry = useRef<{ payload: string; key: string } | null>(null);
+  const run = async (operation: () => Promise<void>) => {
+    setBusy(true);
+    setError(undefined);
+    try { await operation(); retry.current = null; }
+    catch (cause) { setError(cause); }
+    finally { setBusy(false); }
+  };
+  const key = (payload: unknown) => {
+    const encoded = JSON.stringify(payload);
+    if (retry.current?.payload !== encoded) retry.current = { payload: encoded, key: crypto.randomUUID() };
+    return retry.current.key;
+  };
+  return { busy, error, run, key, clearError: () => setError(undefined) };
+}
+
+export function useRead<T>(path: string | null, load: (path: string, signal: AbortSignal) => Promise<T> = get<T>) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: unknown }>();
   const request = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
@@ -10,7 +29,7 @@ export function useRead<T>(path: string | null) {
     const controller = new AbortController();
     request.current = controller;
     try {
-      const data = await get<T>(path, controller.signal);
+      const data = await load(path, controller.signal);
       if (!controller.signal.aborted) {
         setResult({ path, data });
         return data;
@@ -20,7 +39,7 @@ export function useRead<T>(path: string | null) {
         setResult(previous => ({ path, error, data: previous?.path === path ? previous.data : undefined }));
       }
     }
-  }, [path]);
+  }, [path, load]);
   useEffect(() => {
     void refresh();
     return () => request.current?.abort();

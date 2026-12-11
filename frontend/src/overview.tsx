@@ -317,7 +317,11 @@ export function Overview({ tenant, datasetId }: { tenant: string; datasetId: str
         <h1>{dataset.data?.name ?? 'Sales overview'}</h1>
         {dataset.data && <p className="muted">{dataset.data.currency} · {dataset.data.timezone_name ?? 'Unknown timezone · source-local dates'}</p>}
       </div>
-      {dataset.data && <a className="overview-link" href={imports}>Imports and publication history</a>}
+      {dataset.data && <nav aria-label="Dataset navigation">
+        <a className="overview-link" href={imports}>Imports and publication history</a>
+        <a className="overview-link" href={`${scope(tenant)}/datasets/${datasetId}/scenarios${valid ? `?version=${version}` : ''}`}>
+          Decision scenarios</a>
+      </nav>}
     </div>
     <ReadStatus read={dataset} label="dataset" />
     {dataset.data && !dataset.error && (version ? <>

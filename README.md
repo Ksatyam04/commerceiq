@@ -14,6 +14,10 @@ C04 adds live comparison and quality review for immutable versions. Editors and 
 
 C05 adds sales exploration for the current or an earlier publication. Eight KPI cards, daily sales, product and country breakdowns, customer cohorts and source-row drill-through share the selected version and filters. DuckDB reads private, verified Parquet. PostgreSQL authorizes access and resolves the published version. Cohorts keep their original membership, and retention is undefined for incomplete observation windows. See the [C05 runbook](docs/runbooks/local.md#c05-versioned-sales-and-cohorts) and [SQL catalog](reports/sql/query-catalog.md).
 
+C06 adds decision scenarios and tasks to the dataset overview. Owners and editors can save assumptions, observations and limitations against the selected published snapshot, assign tasks to active workspace members and record outcomes. Viewers can read saved decisions and return to the pinned overview. PostgreSQL stores each record with its revision and rejects stale edits. If a selected member is deactivated, the picker refreshes and keeps the task draft available for correction. Apply migration 004 to enable the workflow. [C06 runbook](docs/runbooks/local.md#c06-decision-scenarios-and-tasks)
+
+C07 adds API-backed forecasting on immutable published snapshots. The worker compares seven-day seasonal naive and trailing mean at three development cutoffs. It reports short and unknown-day histories as ineligible. An owner reviews and freezes the development selection before reserving one locked historical evaluation. Actuals and predictions are saved in a private, checksum-verified artifact. Apply migration 005 for the forecasting API and worker. The browser forecast interface and forward projection belong to C08. [C07 runbook](docs/runbooks/local.md#c07-baseline-forecasting)
+
 C09 adds reusable dataset settings and net sales components. Its local fixture page exercises loading, empty results, validation, conflict recovery, disconnection and access denial. The net sales chart has a keyboard-accessible sortable table with exact signed values. These component fixtures use synthetic, in-memory responses and are excluded from the production bundle.
 
 The reference implementation is AI-assisted. Evaluation results are added after their checks run.
@@ -30,6 +34,8 @@ python -m unittest discover -s backend/tests -v
 - [Local API startup and checks](docs/runbooks/local.md)
 - [C01 verification](reports/verification/c01.md)
 - [C05 verification](reports/verification/c05.md)
+- [C06 verification](reports/verification/c06.md)
+- [C07 verification](reports/verification/c07.md)
 - [C09 local frontend checks](docs/runbooks/local.md#c09-frontend-component-checks)
 - [C09 verification](reports/verification/c09.md)
 - [Product specification](SPEC.md)

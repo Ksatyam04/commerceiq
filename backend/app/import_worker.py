@@ -1,4 +1,4 @@
-"""Separate-process C03 worker. PostgreSQL owns dispatch and recovery state."""
+"""Separate-process worker. PostgreSQL owns dispatch and recovery state."""
 
 import shutil
 import sys
@@ -100,6 +100,9 @@ class Worker:
         try:
             if job["kind"] == "profile_upload":
                 self.profile(job, checkpoint)
+            elif job["kind"] == "forecast_baselines":
+                from .forecast_jobs import run_forecast
+                run_forecast(self, job, checkpoint)
             else:
                 self.build(job, checkpoint)
         except LeaseLost:
@@ -117,7 +120,8 @@ class Worker:
         except Exception as exc:
             # Keep parser, database and artifact exception payloads private.
             print(f"Worker job {job['id']} failed ({type(exc).__name__}).", file=sys.stderr)
-            self.finish_failure(job, "failed", "INGESTION_FAILED")
+            code = "FORECAST_FAILED" if job["kind"] == "forecast_baselines" else "INGESTION_FAILED"
+            self.finish_failure(job, "failed", code)
         finally:
             stop.set()
             thread.join()

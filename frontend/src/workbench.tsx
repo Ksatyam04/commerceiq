@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ApiError, api, csrf, errorText, post, problem, scope,
+  ApiError, api, csrf, post, problem, scope,
   type Accepted, type Dataset, type Identity, type Job, type Mapping, type Membership,
   type Finding, type Page, type Preview, type Publication, type Sheet, type Upload, type Version, type VersionDetail,
 } from './workbench-api';
 import './workbench.css';
-import { Notice, Panel, useRead } from './workbench-ui';
+import { Notice, Panel, useForm, useRead } from './workbench-ui';
 import { Overview, overviewLink } from './overview';
+import { ScenarioDetail, ScenarioLibrary } from './decisions';
 
 const stages: Record<string, string> = {
   queued: 'Waiting for worker', verifying_source: 'Verifying original bytes', profiling: 'Reading source profile',
@@ -19,25 +20,6 @@ const stages: Record<string, string> = {
 const terminal = (state?: string) => Boolean(state && ['succeeded', 'failed', 'dead_letter', 'cancelled'].includes(state));
 const human = (value: string) => value.replaceAll('_', ' ').toLowerCase();
 const dateTime = (value: string) => new Date(value).toLocaleString();
-
-function useForm() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const retry = useRef<{ payload: string; key: string } | null>(null);
-  const run = async (operation: () => Promise<void>) => {
-    setBusy(true);
-    setError(undefined);
-    try { await operation(); retry.current = null; }
-    catch (cause) { setError(errorText(cause)); }
-    finally { setBusy(false); }
-  };
-  const key = (payload: unknown) => {
-    const encoded = JSON.stringify(payload);
-    if (retry.current?.payload !== encoded) retry.current = { payload: encoded, key: crypto.randomUUID() };
-    return retry.current.key;
-  };
-  return { busy, error, run, key, clearError: () => setError(undefined) };
-}
 
 function Account({ onSignedIn }: { onSignedIn: () => void }) {
   const form = useForm();
@@ -657,7 +639,7 @@ function Candidate({ tenant, dataset, versionId, role }: {
   </>;
 }
 
-function Workspace({ member, route }: { member: Membership; route: string[] }) {
+function Workspace({ member, route, userId }: { member: Membership; route: string[]; userId: string }) {
   const tenant = member.tenant_id;
   const canWrite = member.role !== 'viewer';
   if (route.length === 1 && route[0] === 'datasets') return <Datasets tenant={tenant} canWrite={canWrite} />;
@@ -665,6 +647,11 @@ function Workspace({ member, route }: { member: Membership; route: string[] }) {
     return <ImportPage tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
   if (route.length === 3 && route[0] === 'datasets' && route[2] === 'overview')
     return <Overview tenant={tenant} datasetId={route[1]} />;
+  if (route[0] === 'datasets' && route[2] === 'scenarios') {
+    if (route.length === 3) return <ScenarioLibrary tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
+    if (route.length === 4) return <ScenarioDetail tenant={tenant} datasetId={route[1]} scenarioId={route[3]}
+      canWrite={canWrite} userId={userId} />;
+  }
   if (route.length === 5 && route[0] === 'datasets' && route[2] === 'versions' && route[4] === 'review')
     return <Candidate tenant={tenant} dataset={route[1]} versionId={route[3]} role={member.role} />;
   if (route.length === 3 && route[0] === 'uploads' && route[2] === 'map')
@@ -699,7 +686,7 @@ function App() {
     </div></header>
     <main className="shell main" id="main">
       <Notice error={logout.error} />
-      {account.data ? (tenant ? (member ? <Workspace member={member} route={path.slice(2)} /> :
+      {account.data ? (tenant ? (member ? <Workspace member={member} route={path.slice(2)} userId={account.data.user.id} /> :
         <Notice error="This workspace is unavailable for your account." />) : <TenantHome identity={account.data} />) :
         account.error instanceof ApiError && account.error.status === 401 ? <Account onSignedIn={account.refresh} /> :
           account.error ? <Notice error={account.error} retry={account.refresh} /> : <p role="status">Loading workspace…</p>}

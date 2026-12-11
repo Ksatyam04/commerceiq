@@ -181,3 +181,39 @@ def publication_ready(conn) -> bool:
                     (to_regclass('commerce_datasets'), 'commerce_pointer_history')
                  ) AND tgenabled IN ('O', 'A')), false) AS ready
     """).fetchone()["ready"]
+
+
+def decisions_ready(conn) -> bool:
+    return conn.execute("""
+        SELECT coalesce(
+            has_table_privilege(to_regclass('commerce_scenarios'), 'SELECT')
+            AND has_table_privilege(to_regclass('commerce_tasks'), 'SELECT')
+            AND has_column_privilege(to_regclass('commerce_scenarios'), 'created_by', 'INSERT')
+            AND has_column_privilege(to_regclass('commerce_tasks'), 'created_by', 'INSERT')
+            AND has_column_privilege(to_regclass('commerce_scenarios'), 'revision', 'UPDATE')
+            AND has_column_privilege(to_regclass('commerce_tasks'), 'revision', 'UPDATE')
+            AND has_column_privilege(to_regclass('commerce_experiments'), 'config', 'SELECT')
+            AND EXISTS (
+                SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('commerce_tasks')
+                AND tgname = 'commerce_task_active_assignee' AND tgenabled IN ('O', 'A')
+            ) AND EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('commerce_tasks')
+                AND conname = 'commerce_task_done_outcome' AND convalidated
+            ), false) AS ready
+    """).fetchone()["ready"]
+
+
+def forecasting_ready(conn) -> bool:
+    return conn.execute("""
+        SELECT coalesce(
+            has_column_privilege(to_regclass('commerce_experiments'), 'result', 'SELECT')
+            AND has_column_privilege(to_regclass('commerce_experiments'), 'state', 'UPDATE')
+            AND has_column_privilege(to_regclass('commerce_holdouts'), 'consumed_at', 'UPDATE')
+            AND has_table_privilege(to_regclass('commerce_evaluation_exposures'), 'INSERT')
+            AND has_table_privilege(to_regclass('commerce_forecast_inspections'), 'INSERT')
+            AND NOT has_table_privilege(to_regclass('commerce_evaluation_exposures'), 'UPDATE, DELETE')
+            AND (SELECT count(*) = 4 FROM pg_class WHERE relrowsecurity AND relforcerowsecurity AND oid IN (
+                to_regclass('commerce_experiments'), to_regclass('commerce_holdouts'),
+                to_regclass('commerce_evaluation_exposures'), to_regclass('commerce_forecast_inspections')
+            )), false) AS ready
+    """).fetchone()["ready"]

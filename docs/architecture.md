@@ -80,3 +80,21 @@ The overview opens the current publication by default and pins its immutable ID 
 The `analytics`, `cohorts` and `rows` routes each authorize active tenant membership, resolve a ready version in PostgreSQL and verify its private manifest and Parquet hashes. An in-memory DuckDB connection reads the verified Parquet path using parameterized SQL, with bounded query concurrency and result sizes. The API returns version and metric-definition IDs, currency, filters and query time. The reconciliation and row tables display exact decimal strings. KPI cards round for display.
 
 The cohort query derives acquisition from all identified positive-priced sale lines in the version. The shared filters restrict subsequent activity against this fixed population. The calendar follows the version's declared coverage and records how many days are observed even when no rows qualify for a KPI. The [SQL catalog](../reports/sql/query-catalog.md) documents the query grains and hand-calculated fixture.
+
+## Decision scenarios and tasks
+
+PostgreSQL stores one scenario per saved decision and one task per follow-up action. Each scenario pins a ready version of the same dataset and may reference an experiment on that snapshot. The dataset, version and experiment references are fixed after creation. The workbench saves observation-based scenarios from the overview. The API accepts a numeric adjustment on a linked ready forecast with `config.mode = forecast`. A C07 backtest can be linked as evidence. C08 covers projection and its scenario interface.
+
+Tenant-qualified keys tie tasks to their scenarios and optional assignees to memberships in the same workspace. Migration 004 adds least-privilege column grants, a task pagination index, an assignment trigger and a completion constraint. The assignment trigger locks the active membership row through the assignment transaction. A later membership change can deactivate that member while retaining the historical assignment. An explicit reassignment requires an active member. Clearing an assignment is allowed. Completing a task requires at least five nonblank outcome characters.
+
+Both create operations write audit events and one-day idempotency receipts with the new record. Updates lock the tenant-scoped row, compare `expected_revision`, and commit the change, incremented revision and audit together. The task and scenario lists use stable UUID cursors. A stale edit returns HTTP 409 and the workbench lets the user discard the stale draft and load the current revision.
+
+The workbench links scenarios and overviews by version. When a write returns `ASSIGNEE_NOT_ACTIVE`, the task form refreshes the shared member collection, retains the draft and leaves the rejected selection visible as inactive until the user makes a new choice.
+
+## Historical baseline forecasts
+
+PostgreSQL stores authorized forecast requests, leases, immutable input identities, results, exposure and holdout metadata. The worker verifies the ready version's Parquet and reads daily sold units with the [forecast SQL](../backend/app/sql/forecast_daily.sql). Coverage is calculated independently from dated source rows and the version's declared policy. The last seven observations at each cutoff are the only baseline inputs. The worker never selects products from final-period sales or reads final units during development.
+
+Development stores both methods and their errors alongside a reproducible selection bundle. The owner freeze references its verified checksum. Final dispatch locks and verifies the exposure groups, records the reservation, consumes the holdout and queues the job in one PostgreSQL transaction. The worker verifies that reservation before scoring. Pending reservations survive cancellation or errors. A retry uses the same final job and frozen config. Exposure serialization includes a workspace-level date guard and sorted group locks.
+
+The worker writes, flushes and closes the prediction JSON before making the private artifact visible with the committed completed job. If a lease attempt loses its metadata commit after the directory rename, an identical replay can reuse the file by digest. Reads authorize the tenant and verify the stored digest before returning points. Error series and both models' predictions stay available for review. See the [C07 verification](../reports/verification/c07.md).

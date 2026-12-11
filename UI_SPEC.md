@@ -13,6 +13,7 @@ Use a persistent tenant switcher and dataset/version selector. Switching tenant 
 | `/datasets/:id/overview` | Versioned KPI cards, time series, product/country breakdown, cohorts and row drill-through | Query state in URL; saved scenario when requested |
 | `/datasets/:id/forecasts` | Choose eligible scope/calendar/horizon; compare baseline runs | Experiment, predictions and evaluation report |
 | `/datasets/:id/recommendations` | Configure temporal next-basket experiment; inspect eligibility and ranking evidence | Advanced experiment; explicit unavailable state before implementation |
+| `/datasets/:id/scenarios` | Browse saved scenarios and create one on the published snapshot selected in the overview | Scenario with pinned version and initial revision |
 | `/datasets/:id/scenarios/:scenarioId` | Edit assumptions/observations; preview arithmetic; create and assign tasks | Scenario revision and tasks |
 | `/jobs/:jobId` | Stage, counts, warnings, cancel and retry eligible failure | Shared job history |
 | `/activity` | Filter publication, upload, role and task audit events | Read-only audit view |

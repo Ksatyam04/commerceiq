@@ -49,7 +49,8 @@ class PublicationFixture(NativeFixture):
         self.addCleanup(storage.cleanup)
         self.storage = Path(storage.name)
         self.app = create_app(self.settings, connect_db=self.runtime_connection, storage=self.storage,
-                              require_ingestion=True, require_publication=True)
+                              require_ingestion=True, require_publication=True,
+                              require_forecasting=getattr(self, "require_forecasting", False))
         # Expiry is injected explicitly in the recovery test. Leave enough time
         # for a heavily loaded local machine to run the other worker stages.
         self.enterContext(patch("backend.app.import_jobs.LEASE_SECONDS", 90))

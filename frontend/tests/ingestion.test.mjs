@@ -75,7 +75,7 @@ function ownedSyntheticCsv(count) {
   return Buffer.from(records.join('\n') + '\n');
 }
 
-test('Native upload, recovery, publication, rollback and versioned analytics', { timeout: 300000 }, async (t) => {
+test('Native upload, recovery, publication, analytics and decisions', { timeout: 300000 }, async (t) => {
   let apiProc, worker, browser;
   t.after(async () => {
     await browser?.close();
@@ -249,7 +249,9 @@ test('Native upload, recovery, publication, rollback and versioned analytics', {
     await ok(await foreignApi.get(`${prefix}/${path}`), 404);
     await ok(await foreignApi.get(`${tenants}/${secondTenant.id}/${path}`), 404);
   }
-  await ok(await api.post(`${prefix}/memberships`, { headers: await headers(api, origin), data: { email, role: 'viewer' } }), 201);
+  const viewerMember = await ok(await api.post(`${prefix}/memberships`, {
+    headers: await headers(api, origin), data: { email, role: 'viewer' },
+  }), 201);
   await ok(await foreignApi.get(jobPath));
   await ok(await foreignApi.post(`${prefix}/mappings/${revisions[1].id}/preview`, {
     headers: await headers(foreignApi, origin),
@@ -451,8 +453,94 @@ test('Native upload, recovery, publication, rollback and versioned analytics', {
   await viewer.goto(page.url());
   await viewer.getByText('83 USD', { exact: true }).waitFor();
   assert.equal((await ok(await api.get(datasetPath))).current_version_id, version);
+  await viewer.getByRole('link', { name: 'Decision scenarios' }).click();
+  await viewer.getByRole('link', { name: 'Dataset overview' }).click();
+  assert.equal(new URL(viewer.url()).searchParams.get('version'), replacement.resource_id);
+  await viewer.getByText('83 USD', { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('link', { name: 'Decision scenarios' }).click();
+  assert.equal(new URL(page.url()).searchParams.get('version'), replacement.resource_id);
+  await page.getByLabel('Scenario title').fill('Review February assortment');
+  await page.getByLabel('Assumptions').fill('The declared calendar covers the sales file.');
+  await page.getByLabel('Observations').fill('The published replacement has 83 USD in net observed sales.');
+  await page.getByLabel('Limitations and open questions').fill('Inventory and product exposure are unknown.');
+  await page.getByRole('button', { name: 'Create scenario' }).press('Enter');
+  await page.getByRole('heading', { name: 'Review February assortment' }).waitFor();
+  const scenarioApi = `${prefix}/scenarios/${new URL(page.url()).pathname.split('/').at(-1)}`;
+  const first = await ok(await api.get(scenarioApi));
+  assert.equal(first.version_id, replacement.resource_id);
+  assert.equal(first.revision, 0);
+  await page.getByLabel('Assumptions').fill('This stale edit must never be written.');
+  await ok(await api.patch(scenarioApi, { headers: await headers(api, origin), data: {
+    expected_revision: 0, assumptions: 'The snapshot covers February. Inventory records are unavailable.',
+  } }));
+  const scenarioSave = page.getByRole('button', { name: 'Save scenario' });
+  await scenarioSave.click();
+  await page.getByText('The record was changed.', { exact: false }).waitFor();
+  assert.equal(await scenarioSave.isDisabled(), true);
+  await page.getByRole('button', { name: 'Discard edits and load latest' }).click();
+  await page.getByText('Draft · Revision 1').waitFor();
+  assert.equal(await page.getByLabel('Assumptions').inputValue(), 'The snapshot covers February. Inventory records are unavailable.');
+  await page.getByLabel('Assumptions').fill('Only source-local sales dates are represented.');
+  await page.getByLabel('Status', { exact: true }).selectOption('reviewed');
+  await scenarioSave.click();
+  await page.getByText('Reviewed · Revision 2').waitFor();
+
+  const me = await ok(await api.get('/api/v1/me'));
+  const newTask = page.locator('section').filter({ has: page.getByRole('heading', { name: 'New decision task' }) });
+  await newTask.getByLabel('Task title').fill('Check the assortment source rows');
+  await newTask.getByRole('option', { name: 'You · owner' }).waitFor({ state: 'attached' });
+  const assignee = newTask.getByLabel('Assignee');
+  const createTask = newTask.getByRole('button', { name: 'Create task' });
+  await assignee.selectOption(viewerMember.user_id);
+  await newTask.getByLabel('Due date').fill('2026-03-01');
+  const viewerMembershipPath = `${prefix}/memberships/${viewerMember.user_id}`;
+  await ok(await api.patch(viewerMembershipPath, { headers: await headers(api, origin), data: { role: 'viewer', active: false } }));
+  await createTask.click();
+  await newTask.getByRole('alert').getByText('Select an active member of this workspace.').waitFor();
+  const inactiveOption = assignee.locator('option:checked:disabled').filter({ hasText: 'Inactive member' });
+  await inactiveOption.waitFor({ state: 'attached' });
+  assert.equal(await createTask.isDisabled(), true);
+  assert.equal(await newTask.getByLabel('Task title').inputValue(), 'Check the assortment source rows');
+  assert.equal(await newTask.getByLabel('Due date').inputValue(), '2026-03-01');
+  await assignee.selectOption(me.user.id);
+  await createTask.click();
+  const task = page.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Check the assortment source rows' }) });
+  await task.getByText('Assignee You').waitFor();
+  await task.getByText('Edit task', { exact: true }).click();
+  await task.getByLabel('Status', { exact: true }).selectOption('done');
+  await task.getByRole('button', { name: 'Save task' }).click();
+  await task.getByRole('alert').getByText('Record an outcome with at least five nonblank characters.').waitFor();
+  await task.getByLabel('Outcome').fill('Reviewed both lines and recorded a coverage follow-up.');
+  await task.getByRole('button', { name: 'Save task' }).click();
+  await task.getByText('Done · Revision 1').waitFor();
+  await page.reload();
+  await task.getByRole('paragraph').filter({ hasText: 'Reviewed both lines and recorded a coverage follow-up.' }).waitFor();
+  assert.equal(await page.getByLabel('Assumptions').inputValue(), 'Only source-local sales dates are represented.');
+  assert.equal((await ok(await api.get(scenarioApi))).version_id, replacement.resource_id);
+  await ok(await api.patch(viewerMembershipPath, { headers: await headers(api, origin), data: { role: 'viewer', active: true } }));
+  await viewer.goto(page.url());
+  await viewer.getByText('Only source-local sales dates are represented.').waitFor();
+  await viewer.getByText('Done · Revision 1').waitFor();
+  assert.equal(await viewer.getByRole('button', { name: 'Save scenario' }).count(), 0);
+  assert.equal(await viewer.getByRole('heading', { name: 'New decision task' }).count(), 0);
+  await viewer.getByRole('link', { name: 'Decision scenarios' }).click();
+  assert.equal(new URL(viewer.url()).searchParams.get('version'), replacement.resource_id);
+  await viewer.getByRole('link', { name: 'Dataset overview' }).click();
+  await viewer.getByText('83 USD', { exact: true }).waitFor();
+  for (const [width, height] of [[1440, 900], [1920, 1080], [768, 1024], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (process.env.C06_CAPTURE === '1') {
+      const folder = resolve('test-results/c06');
+      await mkdir(folder, { recursive: true });
+      await page.screenshot({ path: resolve(folder, `decisions-${width}.png`), fullPage: true });
+    }
+  }
   assert.deepEqual(browserErrors, []);
   console.log(`Native PostgreSQL / Chrome ${browser.version()} reconciled ${count} rows with exact decimals. Reload recovered persisted build stage and the new worker finished attempt 2.`);
   console.log('Reviewed warnings, published two snapshots, explicitly resubmitted after a revision conflict, then rolled back at revision 4.');
   console.log('Rendered eight KPI cards from an earlier publication with shared filters. Verified fixed cohorts, coverage gaps, exact row lineage, empty results and viewer access at desktop and mobile widths.');
+  console.log('Saved a scenario on the selected snapshot, recovered an edit conflict and a deactivated assignee, persisted a task outcome across reload, and verified viewer navigation on the pinned snapshot.');
 });

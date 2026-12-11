@@ -14,6 +14,8 @@ BASELINE = ("shared/core.sql", "schema.sql")
 GRANTS = "migrations/001_c01_runtime.sql"
 INGESTION = "migrations/002_c03_ingestion.sql"
 PUBLICATION = "migrations/003_c04_publication.sql"
+DECISIONS = "migrations/004_c06_decisions.sql"
+FORECASTING = "migrations/005_c07_forecasting.sql"
 
 
 def source(path):
@@ -168,6 +170,10 @@ def migrate():
     print("C03 ingestion migration verified.")
     apply_publication(configuration, "public")
     print("C04 publication migration verified.")
+    apply_decisions(configuration, "public")
+    print("C06 decisions migration verified.")
+    apply_forecasting(configuration, "public")
+    print("C07 forecasting migration verified.")
 
 
 def apply_ingestion(configuration, schema):
@@ -176,6 +182,14 @@ def apply_ingestion(configuration, schema):
 
 def apply_publication(configuration, schema):
     apply_versioned(configuration, schema, "003-c04-publication", PUBLICATION)
+
+
+def apply_decisions(configuration, schema):
+    apply_versioned(configuration, schema, "004-c06-decisions", DECISIONS)
+
+
+def apply_forecasting(configuration, schema):
+    apply_versioned(configuration, schema, "005-c07-forecasting", FORECASTING)
 
 
 def apply_versioned(configuration, schema, revision, path):

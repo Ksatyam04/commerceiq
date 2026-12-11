@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from .http_contract import not_found
 from .tenants import emit_tenant_event
 
-KINDS = ("profile_upload", "build_version")
+KINDS = ("profile_upload", "build_version", "forecast_baselines")
 TERMINAL = ("succeeded", "failed", "cancelled", "dead_letter")
 LEASE_SECONDS = 15
 
@@ -60,11 +60,16 @@ def mark_domain_failed(conn, job):
             UPDATE commerce_uploads SET status = 'failed'
             WHERE tenant_id = %s AND id = %s AND profile_job_id = %s AND status = 'profiling'
         """, values)
-    else:
+    elif job["kind"] == "build_version":
         conn.execute("""
             UPDATE commerce_versions SET state = 'failed'
             WHERE tenant_id = %s AND id = %s AND build_job_id = %s AND state = 'building'
         """, values)
+    else:
+        conn.execute("""
+            UPDATE commerce_experiments SET state = %s
+            WHERE tenant_id = %s AND id = %s AND job_id = %s AND state = 'queued' AND kind = 'forecast'
+        """, ("cancelled" if job["status"] == "cancelled" else "failed", *values))
 
 
 def end_attempt(conn, job, outcome, error=None):

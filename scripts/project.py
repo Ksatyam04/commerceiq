@@ -60,18 +60,25 @@ def run_backend(command):
             migrate()
         else:
             from functools import partial
-            from backend.app.db import Settings, connect, ingestion_ready, publication_ready, runtime_ready
+            from backend.app.db import (Settings, connect, decisions_ready, forecasting_ready,
+                                        ingestion_ready, publication_ready, runtime_ready)
             settings = Settings.local()
             with connect(settings.database_url) as conn:
                 if not (runtime_ready(conn, publication=True) and ingestion_ready(conn) and publication_ready(conn)):
                     raise ValueError("Apply the project migrations and configure the restricted runtime role.")
+                if command == "serve" and not decisions_ready(conn):
+                    raise ValueError("Apply the C06 decisions migration before starting the API.")
+                if not forecasting_ready(conn):
+                    raise ValueError("Apply the C07 forecasting migration before starting the API or worker.")
             if command == "worker":
                 from backend.app.import_worker import Worker
                 Worker(partial(connect, settings.database_url)).run_forever()
             else:
                 import uvicorn
                 from backend.app.main import create_app
-                uvicorn.run(create_app(settings, require_ingestion=True, require_publication=True), host="127.0.0.1",
+                uvicorn.run(create_app(settings, require_ingestion=True, require_publication=True, require_decisions=True,
+                                       require_forecasting=True),
+                            host="127.0.0.1",
                             port=settings.port, proxy_headers=False)
     except KeyboardInterrupt:
         return 0

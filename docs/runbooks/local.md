@@ -15,7 +15,7 @@ python -m scripts.project serve
 
 The test command uses the configured roles and native `psql`. It creates a uniquely named empty schema in `commerceiq_dev`, applies the shared DDL, domain DDL and versioned C01 grants in one transaction, exercises synthetic identities through the API under the runtime login, and drops only that schema. The readiness regressions change privileges, RLS settings and policies only in that disposable schema. The command reads the baseline receipt and runtime grants in the development schema.
 
-Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 for missing required runtime grants, missing C04 publication guards, schema creation privileges, or missing or weakened tenant isolation. The migrated role can update the publication pointer under its database guards. Only an owner can use the publication API. Press Ctrl+C to stop the API.
+Use `/health/live`, `/health/ready` and `/openapi.json` to check the running API. Readiness returns HTTP 503 for missing required runtime grants, missing publication or decision guards, schema creation privileges, or missing or weakened tenant isolation. The migrated role can update the publication pointer under its database guards. Only an owner can use the publication API. Press Ctrl+C to stop the API.
 
 ### C01 empty-database check
 
@@ -35,7 +35,7 @@ To run the project-specific authorization checks independently, use the project 
   backend.integration.test_c01.NativeFoundation.test_browser_csrf_session_rotation_expiry_and_revocation -v
 ```
 
-`python -m scripts.project migrate` is the separate migration command. On an empty project schema it installs the baseline and writes its checksummed receipt. With a matching baseline receipt it reapplies the C01 grants. It then verifies or applies the checksummed C03 and C04 migrations in order. The test command leaves the development application data intact.
+`python -m scripts.project migrate` is the separate migration command. On an empty project schema it installs the baseline and writes its checksummed receipt. With a matching baseline receipt it reapplies the C01 grants. It then verifies or applies the checksummed C03, C04, C06 and C07 migrations in order. The test command leaves the development application data intact.
 
 Run `python -m scripts.project doctor` for executable discovery. It checks PATH and exits nonzero on missing clients. Use the API readiness endpoint for the database-backed check.
 
@@ -82,4 +82,37 @@ $env:C05_CAPTURE = '1'
 python -m scripts.project smoke
 ```
 
+## C07 baseline forecasting
+
+Use a ready dataset version with a declared source-local observation calendar. The C07 routes use the session cookie plus CSRF and idempotency headers for writes. The [API contract](../../API.yaml) defines the request and response fields.
+
+1. As an owner or editor, post a development run to `/versions/{version_id}/experiments` within the tenant prefix. Supply the ready version's exact calendar, requested products, optional country, both methods and three cutoffs seven days apart. A valid first cutoff is day 28. The development horizons are the next 21 days and the final horizon is the following seven days.
+2. Poll `/jobs/{job_id}` and read `/experiments/{resource_id}`. An ineligible run gives reasons and any unknown dates. A ready development run provides the selected method and the selection manifest SHA-256. Use `/experiments/{id}/predictions` to read the saved points and inspect errors before freeze.
+3. As an owner, review the development result and submit the stored selection digest, the seven final dates and review notes to `/versions/{version_id}/holdouts`. Review the external-exposure declaration before asking for `evaluation_scope=final` with the same config and holdout ID. Use `exploratory` with that holdout ID to report known or uncertain exposure or to score dates already recorded as exposed.
+4. The owner can reopen a ready report. If a final job failed or was cancelled, retry that job through `/jobs/{job_id}/retry` while its code revision and attempt budget remain available. The original reservation and attempts remain recorded. The runtime checks the prediction digest before serving every page.
+
+Analytics and source-row requests with overlapping date filters can record outcome exposure before final submission. Earlier results, previewed files and external access require an honest declaration. The workspace-wide date fence is conservative while business-source aliases remain unverified.
+
+Run the native tests with fresh generated files and the configured PostgreSQL roles. Set the optional capture variable to retain the independently verified synthetic development and final prediction files under the ignored `data/derived/c07-checks/` directory.
+
+```powershell
+$env:COMMERCEIQ_C07_CAPTURE = '1'
+.\.venv\Scripts\python.exe -m unittest backend.integration.test_c07 -v
+python -m scripts.project test
+```
+
 The browser command uses the installed browser, real API and separate worker with disposable PostgreSQL schemas and synthetic files. With capture enabled, it writes local screenshots to `frontend/test-results/c05/`. The [SQL catalog](../../reports/sql/query-catalog.md) names the input, queries and expected results.
+
+## C06 decision scenarios and tasks
+
+From a dataset overview, choose a published version and open **Decision scenarios**. Save a title and assumptions for that snapshot. Add observations and any limitations or open questions. Open a saved scenario to revise the notes or status. If someone saved a newer revision, load it explicitly with **Discard edits and load latest** before editing again. The links from the saved scenario through the library back to the overview carry the pinned version for every role.
+
+In the scenario, create a decision task and select an active workspace member. The shared member list identifies other members by role and ID. A task can also be unassigned. If the selected assignee is deactivated before you save, the picker refreshes and retains your draft. Choose an active member or **Unassigned** to save. To complete the task, edit it, choose **Done** and record an outcome with at least five nonblank characters. The scenario and task are still available after refresh. Viewers can read them and owners and editors can edit them.
+
+Run the focused native check independently under the configured restricted runtime role. Run the browser smoke check to exercise the journey after real ingestion and publication. The optional capture flag writes synthetic desktop and mobile screenshots to the ignored `frontend/test-results/c06/` directory.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest backend.integration.test_c06.NativeDecisions -v
+$env:C06_CAPTURE = '1'
+python -m scripts.project smoke
+```

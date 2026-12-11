@@ -11,11 +11,11 @@ from uuid import UUID
 import uvicorn
 from psycopg import sql
 
-from backend.app.db import Settings, connect, ingestion_ready, publication_ready, runtime_ready
+from backend.app.db import Settings, connect, decisions_ready, forecasting_ready, ingestion_ready, publication_ready, runtime_ready
 from backend.app.import_files import PRIVATE_ROOT, private_path
 from backend.app.import_worker import Worker, scoped
 from backend.app.main import create_app
-from backend.app.migrations import apply_baseline, apply_ingestion, apply_publication, target
+from backend.app.migrations import apply_baseline, apply_decisions, apply_forecasting, apply_ingestion, apply_publication, target
 from backend.app.parquet_artifact import MANIFEST, PARQUET, digest_file
 
 
@@ -98,8 +98,11 @@ def main():
         apply_ingestion(config, schema)
         apply_ingestion(config, schema)
         apply_publication(config, schema)
+        apply_decisions(config, schema)
+        apply_forecasting(config, schema)
         with connect_db() as conn:
-            if not (runtime_ready(conn, publication=True) and ingestion_ready(conn) and publication_ready(conn)):
+            if not (runtime_ready(conn, publication=True) and ingestion_ready(conn) and publication_ready(conn)
+                    and decisions_ready(conn) and forecasting_ready(conn)):
                 raise SystemExit("Fixture grants failed the restricted role readiness check.")
     elif args.command == "cleanup":
         with connect(config[0]) as conn:
@@ -117,7 +120,8 @@ def main():
             port = listener.getsockname()[1]
             origin = f"http://127.0.0.1:{port}"
             app = create_app(Settings(settings.database_url, origin, port), connect_db=connect_db,
-                             storage=storage, require_ingestion=True, require_publication=True)
+                             storage=storage, require_ingestion=True, require_publication=True, require_decisions=True,
+                             require_forecasting=True)
             print(origin, flush=True)
             config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning")
             uvicorn.Server(config).run(sockets=[listener])

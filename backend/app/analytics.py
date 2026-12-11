@@ -4,6 +4,7 @@ import base64
 import binascii
 import hmac
 import json
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -88,7 +89,8 @@ def next_cursor(row, token, scope):
     return base64.urlsafe_b64encode(payload.encode()).decode()
 
 
-def execute(storage, version, filters, *queries):
+@contextmanager
+def snapshot(storage, version):
     if not QUERY_SLOTS.acquire(blocking=False):
         raise Problem(503, "ANALYTICS_BUSY", "Analytics is busy. Try again shortly.")
     try:
@@ -103,12 +105,7 @@ def execute(storage, version, filters, *queries):
             deadline = Timer(15, conn.interrupt)
             deadline.start()
             try:
-                results = []
-                for query, args in queries:
-                    result = conn.execute(query, [path, *filters.bindings(), *args])
-                    columns = [column[0] for column in result.description]
-                    results.append([dict(zip(columns, row)) for row in result.fetchall()])
-                return manifest, results
+                yield conn, path, manifest
             finally:
                 deadline.cancel()
                 deadline.join()
@@ -120,6 +117,16 @@ def execute(storage, version, filters, *queries):
         raise Problem(503, "ANALYTICS_UNAVAILABLE", "The version query could not be completed.") from None
     finally:
         QUERY_SLOTS.release()
+
+
+def execute(storage, version, filters, *queries):
+    with snapshot(storage, version) as (conn, path, manifest):
+        results = []
+        for query, args in queries:
+            result = conn.execute(query, [path, *filters.bindings(), *args])
+            columns = [column[0] for column in result.description]
+            results.append([dict(zip(columns, row)) for row in result.fetchall()])
+        return manifest, results
 
 
 def provenance(version, manifest, filters):

@@ -11,6 +11,7 @@ from . import analytics as service
 from .analytics_contract import Analytics, Cohorts, Filters, Group, RowPage
 from .auth import SESSION_COOKIE, cookie_token
 from .csv_source import MAX_CELL
+from .forecast_exposure import inspect
 from .http_contract import Limit, Problem, not_found
 from .publication_routes import find_version
 from .tenants import TENANT_PATH, authorize_tenant
@@ -34,19 +35,21 @@ def read_filters(date_from: date | None = None, date_to: date | None = None,
 SharedFilters = Annotated[Filters, Depends(read_filters)]
 
 
-def ready_version(request, tenant_id, version_id):
+def ready_version(request, tenant_id, version_id, filters=None, access_path=None):
     with request.app.state.connect() as conn:
-        authorize_tenant(conn, request, tenant_id)
+        actor = authorize_tenant(conn, request, tenant_id)
         version = find_version(conn, tenant_id, version_id)
-    if version["state"] != "ready":
-        raise not_found()
+        if version["state"] != "ready":
+            raise not_found()
+        if access_path and request.app.state.forecasting:
+            inspect(conn, tenant_id, actor, version_id, filters, access_path)
     return version
 
 
 @router.get("/versions/{version_id}/analytics", response_model=Analytics, operation_id="getAnalytics")
 def get_analytics(request: Request, tenant_id: UUID, version_id: UUID, filters: SharedFilters,
                   group_by: Group = "none", bucket_limit: Annotated[int, Query(ge=1, le=200)] = 100):
-    version = ready_version(request, tenant_id, version_id)
+    version = ready_version(request, tenant_id, version_id, filters, "analytics")
     queries = [(service.KPI_QUERIES["none"], [])]
     if group_by != "none":
         queries.append((service.KPI_QUERIES[group_by], [bucket_limit + 1]))
@@ -98,7 +101,7 @@ def get_rows(request: Request, tenant_id: UUID, version_id: UUID, filters: Share
              bucket: RowBucket | None = None, cursor: Annotated[str | None, Query(max_length=4096)] = None,
              limit: Limit = 25, rule_code: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
              paid_only: bool = False):
-    version = ready_version(request, tenant_id, version_id)
+    version = ready_version(request, tenant_id, version_id, filters, "rows")
     token = cookie_token(request, SESSION_COOKIE)
     scope = [str(tenant_id), str(version_id), filters.model_dump(mode="json"), bucket, rule_code, paid_only]
     keys = service.read_cursor(cursor, token, scope)

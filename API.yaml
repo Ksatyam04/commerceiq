@@ -916,10 +916,9 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/HoldoutCreate'
-      description: Record selected development protocol before final evaluation. This reserves a final horizon; it
-        does not claim the analyst never saw historical data elsewhere. Resolve source aliases and canonical target
-        groups across uploads/mappings/versions. Freezing a new registry ID does not clear prior exposure. Validate
-        the stored selection manifest rather than trusting client novelty claims.
+      description: Freeze the final horizon and methods from a verified development selection. Final dispatch
+        separately reserves the outcome groups under the exposure ledger. The freeze records the reviewed protocol
+        while external access and business-source identity remain subject to the exposure declaration and checks.
   /api/v1/tenants/{tenant_id}/holdouts/{holdout_id}:
     parameters:
     - name: tenant_id
@@ -1001,6 +1000,10 @@ paths:
         the job plus every final reservation. Prior development/inspection/final exposure or known/uncertain external
         selection exposure returns 409; the caller may explicitly request exploratory scope or a genuinely fresh frozen
         subset. Predeclared baselines share the same bundle; only the same job/bundle may resume.
+        C07 serves seven-day baseline backtests with three weekly development cutoffs and the ready version's
+        calendar. Forward projection is scheduled for C08. C07 records a conservative workspace-wide date fence
+        for unverified source aliases. Final results carry a locked historical evaluation warning. An exploratory
+        request with a holdout ID scores the frozen dates without consuming the holdout.
     get:
       operationId: listExperiments
       summary: List experiments for a version
@@ -1152,7 +1155,7 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ScenarioCreate'
-      description: Experiment, version and dataset must agree. A numeric adjustment requires a ready forecast experiment
+      description: The scenario pins a ready version. Experiment, version and dataset must agree. A numeric adjustment requires a ready forecast experiment
         with config.mode=forecast; it is arithmetic, not causal uplift. Backtest experiments may be linked as evidence
         only when adjustment_pct is null.
     get:
@@ -1213,6 +1216,7 @@ paths:
     patch:
       operationId: patchScenario
       summary: Revise scenario with optimistic concurrency
+      description: The snapshot and experiment stay fixed. Send the current expected_revision with the changes.
       tags:
       - scenarios
       security:
@@ -1336,8 +1340,9 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/TaskPatch'
-      description: Assignee must be an active member of this tenant. Done requires an outcome of at least five nonblank
-        characters. Use expected_revision; a conflict cannot silently overwrite another user.
+      description: A supplied assignee must be an active member of this tenant. An omitted assignee keeps the current
+        assignment. Pass null to unassign. Done requires an outcome of at least five nonblank characters.
+        Use expected_revision to prevent concurrent overwrites.
   /api/v1/tenants/{tenant_id}/jobs/{job_id}:
     parameters:
     - name: tenant_id
@@ -2938,7 +2943,9 @@ components:
           config:
             $ref: '#/components/schemas/ForecastConfig'
           external_exposure:
-            $ref: '#/components/schemas/ExposureDeclaration'
+            anyOf:
+            - $ref: '#/components/schemas/ExposureDeclaration'
+            - type: 'null'
         required:
         - kind
         - evaluation_scope
@@ -2954,6 +2961,9 @@ components:
           then:
             required:
             - external_exposure
+            properties:
+              external_exposure:
+                $ref: '#/components/schemas/ExposureDeclaration'
       - type: object
         additionalProperties: false
         properties:
@@ -3057,6 +3067,26 @@ components:
           type: array
           items:
             type: string
+        selected_method:
+          type: [string, 'null']
+        selection_manifest_sha256:
+          type: [string, 'null']
+          pattern: ^[a-f0-9]{64}$
+        predictions_sha256:
+          type: [string, 'null']
+          pattern: ^[a-f0-9]{64}$
+        included_products:
+          type: array
+          items:
+            type: string
+        excluded_products:
+          type: array
+          items:
+            type: string
+        missing_dates:
+          type: array
+          items:
+            $ref: '#/components/schemas/Date'
         code_revision:
           type: string
         created_at:
@@ -3073,6 +3103,12 @@ components:
       - metrics
       - eligibility_reasons
       - warnings
+      - selected_method
+      - selection_manifest_sha256
+      - predictions_sha256
+      - included_products
+      - excluded_products
+      - missing_dates
       - code_revision
       - created_at
     ForecastPoint:
@@ -3177,6 +3213,7 @@ components:
           - type: number
             minimum: -100
             maximum: 1000
+            multipleOf: 0.001
           - type: 'null'
         limitations:
           type: string
@@ -3247,6 +3284,7 @@ components:
         expected_revision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         title:
           type: string
           minLength: 1
@@ -3263,6 +3301,7 @@ components:
           - type: number
             minimum: -100
             maximum: 1000
+            multipleOf: 0.001
           - type: 'null'
         limitations:
           type: string
@@ -3302,6 +3341,7 @@ components:
         expected_revision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         title:
           type: string
           minLength: 1
