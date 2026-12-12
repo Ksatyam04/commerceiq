@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
-import { ApiError, api, get, patch, post, scope, type Dataset, type Membership, type Page, type VersionDetail } from './workbench-api';
-import { Notice, Panel, useForm, useRead } from './workbench-ui';
-import { overviewLink } from './overview';
+import { ApiError, api, forecastLink, get, patch, post, scope, type Dataset, type Membership, type Page, type VersionDetail } from './workbench-api';
+import { Notice, PageActions, Panel, unitText, useForm, useRead } from './workbench-ui';
+import { overviewLink, Table } from './overview';
 
 type DatasetScope = { tenant: string; datasetId: string; canWrite: boolean };
 type Scenario = {
@@ -21,13 +21,6 @@ const libraryLink = (tenant: string, datasetId: string, version?: string) =>
   `${scope(tenant)}/datasets/${datasetId}/scenarios${version ? `?version=${version}` : ''}`;
 const readText = (fields: FormData, name: string) => String(fields.get(name) ?? '');
 const conflict = (error: unknown) => error instanceof ApiError && error.code === 'REVISION_CONFLICT';
-
-function PageActions({ cursor, next, select }: { cursor?: string; next?: string | null; select: (value?: string) => void }) {
-  return <div className="actions">
-    {cursor && <button className="secondary" onClick={() => select()}>First page</button>}
-    {next && <button className="secondary" onClick={() => select(next)}>Next page</button>}
-  </div>;
-}
 
 function StatusField({ states, value }: { states: Record<string, string>; value: string }) {
   const labelId = useId();
@@ -50,10 +43,12 @@ function SaveDecision({ form, label, reload, disabled = false }: {
   </>;
 }
 
-function ScenarioForm({ path, saved, version, onSave, reload }: {
-  path: string; saved?: Scenario; version: string; onSave: (saved: Scenario) => void; reload?: () => Promise<unknown>;
+function ScenarioForm({ path, saved, version, experiment, onSave, reload }: {
+  path: string; saved?: Scenario; version: string; experiment?: string;
+  onSave: (saved: Scenario) => void; reload?: () => Promise<unknown>;
 }) {
   const form = useForm();
+  const comparison = !!experiment || saved?.adjustment_pct != null;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -61,11 +56,13 @@ function ScenarioForm({ path, saved, version, onSave, reload }: {
       title: readText(fields, 'title'), observations: readText(fields, 'observations'),
       assumptions: readText(fields, 'assumptions'), limitations: readText(fields, 'limitations'),
     };
+    const adjustment_pct = comparison ? Number(fields.get('adjustment')) : null;
     void form.run(async () => {
       if (saved) {
-        onSave(await patch(path, { ...notes, status: fields.get('status'), expected_revision: saved.revision }));
+        onSave(await patch(path, { ...notes, ...(comparison && { adjustment_pct }), status: fields.get('status'),
+          expected_revision: saved.revision }));
       } else {
-        const payload = { ...notes, version_id: version, experiment_id: null, adjustment_pct: null };
+        const payload = { ...notes, version_id: version, experiment_id: experiment ?? null, adjustment_pct };
         onSave(await post(path, payload, form.key(payload)));
       }
     });
@@ -74,11 +71,23 @@ function ScenarioForm({ path, saved, version, onSave, reload }: {
     <label>Scenario title<input name="title" defaultValue={saved?.title} maxLength={160} required /></label>
     <label>Assumptions<textarea name="assumptions" defaultValue={saved?.assumptions} rows={3}
       minLength={5} maxLength={4000} required /></label>
+    {comparison && <label>Adjustment (%)<input name="adjustment" type="number" min={-100} max={1000}
+      step="0.001" defaultValue={saved?.adjustment_pct ?? ''} required /></label>}
     <label>Observations<textarea name="observations" defaultValue={saved?.observations} rows={3} maxLength={8000} /></label>
     <label>Limitations and open questions<textarea name="limitations" defaultValue={saved?.limitations} rows={2} maxLength={8000} /></label>
     {saved && <StatusField states={scenarioStates} value={saved.status} />}
-    <SaveDecision form={form} label={saved ? 'Save scenario' : 'Create scenario'} reload={reload} />
+    <SaveDecision form={form} label={saved ? 'Save scenario' : comparison ? 'Save comparison' : 'Create scenario'} reload={reload} />
   </form>;
+}
+
+export function ForecastScenarioForm({ tenant, datasetId, version, experiment }: {
+  tenant: string; datasetId: string; version: string; experiment: string;
+}) {
+  return <Panel title="Assumption-based comparison">
+    <p>Apply your percentage to each predicted quantity. The comparison represents a planning assumption and does not estimate a causal effect.</p>
+    <ScenarioForm path={`${api(tenant)}/datasets/${datasetId}/scenarios`} version={version} experiment={experiment}
+      onSave={saved => location.assign(`${libraryLink(tenant, datasetId)}/${saved.id}`)} />
+  </Panel>;
 }
 
 export function ScenarioLibrary({ tenant, datasetId, canWrite }: DatasetScope) {
@@ -228,6 +237,30 @@ function ScenarioTasks({ tenant, scenarioId, canWrite, userId }: Omit<DatasetSco
   </div>;
 }
 
+function ScenarioComparison({ path, scenario, reload }: { path: string; scenario: Scenario; reload: () => void }) {
+  const [cursor, setCursor] = useState<string>();
+  const read = useRead<{
+    assumption: string; revision: number; next_cursor: string | null;
+    points: { product_id: string; date: string; baseline_units: string; adjusted_units: string; difference_units: string }[];
+  }>(`${path}/projection${cursor ? `?cursor=${cursor}` : ''}`);
+  const result = read.data?.revision === scenario.revision && !read.error ? read.data : undefined;
+  const stale = (read.data && !read.error && !result) ||
+    (read.error instanceof ApiError && ['INVALID_PREDICTION_CURSOR', 'PROJECTION_NOT_AVAILABLE'].includes(read.error.code));
+  return <Panel title="Assumption-based comparison">
+    <p>Saved adjustment {unitText(scenario.adjustment_pct ?? '')}%. This arithmetic comparison does not estimate a causal effect. Quantities are in units.</p>
+    {stale ? <Notice error="Load the latest scenario to view its comparison." retry={() => { setCursor(undefined); reload(); }} /> :
+      <Notice error={read.error} retry={read.refresh} />}
+    {!read.error && !read.data && <p role="status">Loading comparison…</p>}
+    {result && <Table className="scenario-projection" name="Scenario projection"
+      headers={['Product', 'Date', 'Baseline', 'Adjusted', 'Change']}>
+      {result.points.map(point => <tr key={`${point.product_id}/${point.date}`}><th scope="row">{point.product_id}</th>
+        <td>{point.date}</td><td>{unitText(point.baseline_units)}</td><td>{unitText(point.adjusted_units)}</td>
+        <td>{unitText(point.difference_units)}</td></tr>)}
+    </Table>}
+    <PageActions cursor={cursor} next={result?.next_cursor} select={setCursor} />
+  </Panel>;
+}
+
 export function ScenarioDetail({ tenant, datasetId, scenarioId, canWrite, userId }: DatasetScope & { scenarioId: string; userId: string }) {
   const path = `${api(tenant)}/scenarios/${scenarioId}`;
   const read = useRead<Scenario>(path);
@@ -240,14 +273,16 @@ export function ScenarioDetail({ tenant, datasetId, scenarioId, canWrite, userId
     <Notice error={read.error} retry={read.refresh} />
     {!latest && !read.error && <p role="status">Loading scenario…</p>}
     {latest && !scenario && <Notice error="This scenario could not be found in this dataset." />}
-    {scenario && !read.error && <>
+    {scenario && !read.error && <div className="stack">
       <p className="page-meta">{scenarioStates[scenario.status]} · Revision {scenario.revision}</p>
+      {scenario.adjustment_pct !== null && <ScenarioComparison key={scenario.revision} path={path} scenario={scenario}
+        reload={read.refresh} />}
       <div className="work-grid">
         <Panel title="Scenario notes">
           <div className="stack">
             <p>Snapshot <a href={overviewLink(tenant, datasetId, scenario.version_id)}>{scenario.version_id}</a></p>
-            {scenario.experiment_id && <p>Experiment <code>{scenario.experiment_id}</code></p>}
-            {scenario.adjustment_pct !== null && <p>Assumption-based comparison · {scenario.adjustment_pct}% adjustment</p>}
+            {scenario.experiment_id && <p><a href={forecastLink(tenant, datasetId, scenario.version_id, scenario.experiment_id)}>
+              Linked forecast experiment</a></p>}
             {canWrite ? <ScenarioForm key={scenario.revision} path={path} saved={scenario} version={scenario.version_id}
               onSave={setSaved} reload={async () => { if (await read.refresh()) setSaved(undefined); }} /> :
               <dl className="stack decision-notes">
@@ -259,6 +294,6 @@ export function ScenarioDetail({ tenant, datasetId, scenarioId, canWrite, userId
         </Panel>
         <ScenarioTasks tenant={tenant} scenarioId={scenarioId} canWrite={canWrite} userId={userId} />
       </div>
-    </>}
+    </div>}
   </>;
 }

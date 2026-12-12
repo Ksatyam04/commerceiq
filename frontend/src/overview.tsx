@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { Cohorts, DecimalString, DefinedMetric, RowBucket, RowPage, VersionAnalytics } from './contracts';
 import { NetSales } from './net-sales';
-import { api, scope, type Dataset, type Page, type Publication, type VersionDetail } from './workbench-api';
+import { api, forecastLink, scope, type Dataset, type Page, type Publication, type VersionDetail } from './workbench-api';
 import { Notice, Panel, useRead } from './workbench-ui';
 import './styles.css';
 import './overview.css';
@@ -29,8 +29,10 @@ export function overviewLink(tenant: string, dataset: string, version?: string) 
   return `${scope(tenant)}/datasets/${dataset}/overview${version ? '?version=' + version : ''}`;
 }
 
-function Table({ name, headers, children }: { name: string; headers: string[]; children: ReactNode }) {
-  return <div className="table-wrap analysis-table" role="region" aria-label={name} tabIndex={0}>
+export function Table({ name, headers, children, className = '' }: {
+  name: string; headers: string[]; children: ReactNode; className?: string;
+}) {
+  return <div className={`table-wrap analysis-table ${className}`} role="region" aria-label={name} tabIndex={0}>
     <table><thead><tr>{headers.map(header => <th key={header} scope="col">{header}</th>)}</tr></thead>
       <tbody>{children}</tbody></table>
   </div>;
@@ -89,7 +91,7 @@ function KPIs({ result, drill }: { result: VersionAnalytics; drill: Drill }) {
   </section>;
 }
 
-function PublicationSelect({ datasetPath, dataset, version, update }: {
+export function PublicationSelect({ datasetPath, dataset, version, update }: {
   datasetPath: string; dataset: Dataset; version: string; update: Update;
 }) {
   const [cursor, setCursor] = useState('');
@@ -319,6 +321,7 @@ export function Overview({ tenant, datasetId }: { tenant: string; datasetId: str
       </div>
       {dataset.data && <nav aria-label="Dataset navigation">
         <a className="overview-link" href={imports}>Imports and publication history</a>
+        <a className="overview-link" href={forecastLink(tenant, datasetId, version || undefined)}>Forecasts</a>
         <a className="overview-link" href={`${scope(tenant)}/datasets/${datasetId}/scenarios${valid ? `?version=${version}` : ''}`}>
           Decision scenarios</a>
       </nav>}

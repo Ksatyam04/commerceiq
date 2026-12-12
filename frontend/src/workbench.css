@@ -105,6 +105,15 @@ table.preview { min-width: 850px; }
 .job-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .job-title span { color: var(--muted); font-size: .875rem; }
 progress { display: block; width: 100%; accent-color: var(--accent); margin-block: 8px; }
+.forecasts { overflow-wrap: anywhere; }
+.forecasts .page-meta { margin-bottom: 0; }
+.forecast-hint { margin-top: -12px; }
+.forecast-runs [aria-current] { font-weight: 700; }
+.forecast-state { color: var(--accent); font-weight: 650; }
+.forecast-scope > div { min-width: 0; }
+.forecasts .job-state + a { display: inline-block; margin-bottom: 12px; }
+.forecasts .analysis-table { margin-block: 12px; }
+.forecasts td:nth-child(n+2) { white-space: nowrap; }
 
 @media (max-width: 740px) {
   .shell { width: min(100% - 36px, 1550px); }
@@ -116,4 +125,9 @@ progress { display: block; width: 100%; accent-color: var(--accent); margin-bloc
   .record-list li > span { text-align: left; }
   .reconciliation-table { font-size: .875rem; }
   .reconciliation-table :is(th, td) { padding-inline: 6px; }
+  :is(.forecast-summary, .scenario-projection) table { font-size: .875rem; }
+  .analysis-table:is(.forecast-summary, .scenario-projection) :is(th, td) { min-width: 0; padding: 7px 3px; }
+  :is(.forecast-summary, .scenario-projection) thead th { overflow-wrap: normal; }
+  .forecasts .forecast-summary td:nth-child(2) { white-space: normal; overflow-wrap: normal; }
+  .scenario-projection td:nth-child(2) { white-space: nowrap; }
 }

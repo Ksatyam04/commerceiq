@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { errorText, get } from './workbench-api';
 
+export const unitText = (units: string) => units.includes('.') ? units.replace(/\.?0+$/, '') : units;
+
 export function useForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -49,6 +51,14 @@ export function useRead<T>(path: string | null, load: (path: string, signal: Abo
 
 export function Panel({ title, children }: { title: string; children: ReactNode }) {
   return <section className="work-panel"><h2>{title}</h2>{children}</section>;
+}
+
+export function PageActions({ cursor, next, select }: { cursor?: string; next?: string | null; select: (value?: string) => void }) {
+  if (!cursor && !next) return null;
+  return <div className="actions">
+    {cursor && <button className="secondary" onClick={() => select()}>First page</button>}
+    {next && <button className="secondary" onClick={() => select(next)}>Next page</button>}
+  </div>;
 }
 
 export function Notice({ error, retry }: { error: unknown; retry?: () => void }) {

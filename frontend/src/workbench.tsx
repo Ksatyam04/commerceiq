@@ -1,23 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ApiError, api, csrf, post, problem, scope,
-  type Accepted, type Dataset, type Identity, type Job, type Mapping, type Membership,
+  ApiError, api, csrf, forecastLink, post, problem, scope,
+  type Accepted, type Dataset, type Identity, type Mapping, type Membership,
   type Finding, type Page, type Preview, type Publication, type Sheet, type Upload, type Version, type VersionDetail,
 } from './workbench-api';
 import './workbench.css';
+import { JobState, terminal, useJob } from './job-state';
 import { Notice, Panel, useForm, useRead } from './workbench-ui';
 import { Overview, overviewLink } from './overview';
 import { ScenarioDetail, ScenarioLibrary } from './decisions';
+import { Forecasts } from './forecasts';
 
-const stages: Record<string, string> = {
-  queued: 'Waiting for worker', verifying_source: 'Verifying original bytes', profiling: 'Reading source profile',
-  saving_profile: 'Saving source profile', canonicalizing: 'Applying mapping and quality rules',
-  writing_parquet: 'Writing canonical Parquet', finalizing_artifact: 'Finalizing artifact',
-  complete: 'Complete', failed: 'Failed', dead_letter: 'Recovery attempts exhausted',
-  cancelled: 'Cancelled', lease_recovery: 'Recovering expired worker lease',
-};
-const terminal = (state?: string) => Boolean(state && ['succeeded', 'failed', 'dead_letter', 'cancelled'].includes(state));
 const human = (value: string) => value.replaceAll('_', ' ').toLowerCase();
 const dateTime = (value: string) => new Date(value).toLocaleString();
 
@@ -106,56 +100,6 @@ function Datasets({ tenant, canWrite }: { tenant: string; canWrite: boolean }) {
   </div></>;
 }
 
-function useJob(tenant: string, jobId?: string | null) {
-  const job = useRead<Job>(jobId ? `${api(tenant)}/jobs/${jobId}` : null);
-  const [connection, setConnection] = useState('Connecting');
-  const done = terminal(job.data?.status);
-  const inaccessible = job.error instanceof ApiError && [401, 403, 404].includes(job.error.status);
-  useEffect(() => {
-    if (!jobId || done || inaccessible) return;
-    let events: EventSource | undefined;
-    let retry: number | undefined;
-    let delay = 1000;
-    let live = false;
-    function connect() {
-      events = new EventSource(`${api(tenant)}/events`);
-      events.onopen = () => { live = true; delay = 1000; setConnection('Live updates'); void job.refresh(); };
-      events.addEventListener('job.updated', (event) => {
-        if (JSON.parse(event.data).resource_id === jobId) void job.refresh();
-      });
-      events.addEventListener('resync_required', () => { void job.refresh(); });
-      events.onerror = () => {
-        events?.close();
-        live = false;
-        setConnection('Polling every 5 seconds');
-        retry = window.setTimeout(connect, delay);
-        delay = Math.min(delay * 2, 30000);
-      };
-    }
-    connect();
-    const poll = window.setInterval(() => { if (!live) void job.refresh(); }, 5000);
-    return () => { events?.close(); window.clearTimeout(retry); window.clearInterval(poll); };
-  }, [tenant, jobId, done, inaccessible, job.refresh]);
-  return { ...job, connection };
-}
-
-function JobState({ job }: { job: ReturnType<typeof useJob> }) {
-  const current = job.data;
-  return <div className="job-state">
-    <Notice error={job.error} retry={job.refresh} />
-    {current ? <>
-      <div className="job-title" role="status"><strong>{stages[current.stage] ?? human(current.stage)}</strong>
-        <span>{terminal(current.status) ? human(current.status) : job.connection}</span></div>
-      {!terminal(current.status) && <progress aria-label="Current stage progress" max={100} value={current.progress ?? undefined} />}
-      <dl className="stats compact"><div><dt>Attempt</dt><dd>{current.attempt_count}</dd></div>
-        <div><dt>Rows processed</dt><dd>{current.processed_rows?.toLocaleString() ?? 'Pending'}</dd></div>
-        <div><dt>Total rows</dt><dd>{current.total_rows?.toLocaleString() ?? 'Unknown'}</dd></div></dl>
-      <p className="muted small">Updated {dateTime(current.updated_at)}</p>
-      {current.error_code && <p className="notice" role="status">{human(current.error_code)}</p>}
-    </> : !job.error && <p role="status">Loading job…</p>}
-  </div>;
-}
-
 function JobPage({ tenant, jobId, canWrite }: { tenant: string; jobId: string; canWrite: boolean }) {
   const job = useJob(tenant, jobId);
   const form = useForm();
@@ -163,14 +107,18 @@ function JobPage({ tenant, jobId, canWrite }: { tenant: string; jobId: string; c
   const target = params.get('upload');
   const dataset = params.get('dataset');
   const version = params.get('version');
-  const back = target ? `${scope(tenant)}/uploads/${target}/map` :
+  const experiment = params.get('run');
+  const forecast = !!(dataset && version && experiment);
+  const back = forecast ? forecastLink(tenant, dataset!, version!, experiment!) :
+    target ? `${scope(tenant)}/uploads/${target}/map` :
     (dataset && version ? `${scope(tenant)}/datasets/${dataset}/versions/${version}/review` : `${scope(tenant)}/datasets`);
   function action(name: 'cancel' | 'retry') {
     void form.run(async () => {
       const path = `${api(tenant)}/jobs/${jobId}/${name}`;
       if (name === 'retry') {
         const next = await post<Accepted>(path, undefined, form.key(name));
-        if (version) params.set('version', next.resource_id);
+        if (forecast) params.set('run', next.resource_id);
+        else if (version) params.set('version', next.resource_id);
         location.assign(`${scope(tenant)}/jobs/${next.job_id}?${params}`);
       } else {
         await post(path, undefined, form.key(name));
@@ -178,8 +126,8 @@ function JobPage({ tenant, jobId, canWrite }: { tenant: string; jobId: string; c
       }
     });
   }
-  return <><a className="back" href={back}>{target ? 'Back to upload' : version ? 'Back to candidate' : 'Back to datasets'}</a>
-    <h1>Job progress</h1><Panel title="Worker status"><JobState job={job} /><Notice error={form.error} />
+  return <><a className="back" href={back}>{forecast ? 'Back to forecast' : target ? 'Back to upload' : version ? 'Back to candidate' : 'Back to datasets'}</a>
+    <h1>Job progress</h1><Panel title="Worker status"><JobState job={job} countLabel={forecast ? 'Predictions' : 'Rows'} /><Notice error={form.error} />
       {canWrite && job.data && job.data.status !== 'succeeded' && <button className="secondary" disabled={form.busy}
         onClick={() => action(terminal(job.data?.status) ? 'retry' : 'cancel')}>
         {terminal(job.data.status) ? 'Retry job' : 'Request cancellation'}</button>}
@@ -647,6 +595,8 @@ function Workspace({ member, route, userId }: { member: Membership; route: strin
     return <ImportPage tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
   if (route.length === 3 && route[0] === 'datasets' && route[2] === 'overview')
     return <Overview tenant={tenant} datasetId={route[1]} />;
+  if (route.length === 3 && route[0] === 'datasets' && route[2] === 'forecasts')
+    return <Forecasts tenant={tenant} datasetId={route[1]} role={member.role} />;
   if (route[0] === 'datasets' && route[2] === 'scenarios') {
     if (route.length === 3) return <ScenarioLibrary tenant={tenant} datasetId={route[1]} canWrite={canWrite} />;
     if (route.length === 4) return <ScenarioDetail tenant={tenant} datasetId={route[1]} scenarioId={route[3]}

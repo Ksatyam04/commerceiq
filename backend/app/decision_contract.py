@@ -123,6 +123,24 @@ class ScenarioPage(Output):
     next_cursor: UUID | None
 
 
+class ScenarioProjectionPoint(Output):
+    product_id: str
+    date: date
+    baseline_units: DecimalText
+    adjusted_units: DecimalText
+    difference_units: DecimalText
+
+
+class ScenarioProjection(Output):
+    scenario_id: UUID
+    revision: int
+    version_id: UUID
+    experiment_id: UUID
+    assumption: str
+    points: list[ScenarioProjectionPoint]
+    next_cursor: str | None
+
+
 class TaskPage(Output):
     items: list[Task]
     next_cursor: UUID | None

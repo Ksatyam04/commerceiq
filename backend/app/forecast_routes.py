@@ -28,6 +28,7 @@ RUNS = """
     JOIN job_runs j ON (j.tenant_id, j.id) = (e.tenant_id, e.job_id)
     WHERE e.tenant_id = %s AND e.kind = 'forecast' AND j.kind = 'forecast_baselines'
 """
+PredictionCursor = Annotated[str | None, Query(pattern=r"^[0-9]{1,4}\.[a-f0-9]{64}$")]
 
 
 def ready_version(conn, tenant, version_id):
@@ -79,10 +80,23 @@ def verified_report(storage, run):
         raise Problem(503, "FORECAST_ARTIFACT_UNAVAILABLE", "The saved predictions failed integrity verification.") from exc
 
 
+def prediction_slice(request, scope, rows, cursor, limit):
+    token = cookie_token(request, SESSION_COOKIE)
+    offset = 0
+    if cursor:
+        position, signature = cursor.split(".")
+        offset = int(position)
+        if not hmac.compare_digest(signature, cursor_key(token, scope, offset)):
+            raise Problem(422, "INVALID_PREDICTION_CURSOR", "Start again from the first prediction page.")
+    end = offset + limit
+    next_cursor = f"{end}.{cursor_key(token, scope, end)}" if end < len(rows) else None
+    return rows[offset:end], next_cursor
+
+
 def validate_setup(body, version):
     config = body.config
-    if config.mode != "backtest" or set(config.methods).difference(forecast.METHODS):
-        raise Problem(422, "FEATURE_NOT_ENABLED", "C07 supports the two baseline methods in historical backtests.")
+    if set(config.methods).difference(forecast.METHODS):
+        raise Problem(422, "FEATURE_NOT_ENABLED", "Use the two supported baseline methods.")
     if (config.horizon_days != 7 or len(config.methods) != 2 or set(config.methods) != set(forecast.METHODS)
             or len(config.product_ids) != len(set(config.product_ids))):
         raise Problem(422, "INVALID_FORECAST_PROTOCOL", "Use both baselines, a seven-day horizon and unique products.")
@@ -94,6 +108,12 @@ def validate_setup(body, version):
         raise Problem(422, "INVALID_FORECAST_PROTOCOL", "Supply three increasing cutoffs exactly seven days apart.")
     if config.calendar != Coverage.model_validate(version["coverage"]):
         raise Problem(422, "CALENDAR_MISMATCH", "Use the calendar frozen with the published version.")
+    if config.mode == "forecast":
+        if body.evaluation_scope != "exploratory" or body.holdout_id:
+            raise Problem(422, "INVALID_FORECAST_PROTOCOL", "A forward projection uses exploratory scope without a holdout.")
+        if (origins[-1] + 14 != config.calendar.complete_to.toordinal()
+                or origins[-1] + 21 > date.max.toordinal()):
+            raise Problem(422, "INVALID_FORECAST_PROTOCOL", "End the training window at the last complete day and allow seven future dates.")
     if body.holdout_id and body.evaluation_scope == "development":
         raise Problem(422, "INVALID_FORECAST_PROTOCOL", "Development runs use development horizons only.")
     declaration = body.external_exposure
@@ -121,7 +141,7 @@ def queue_run(conn, request, tenant, actor, version, body):
         frozen = locked["definition"]["bundle"]
         if (frozen["config"] != config.model_dump(mode="json")
                 or frozen["canonical_manifest_sha256"] != version["manifest_sha256"]
-                or frozen["code_revision"] != forecast.versions()["code_revision"]):
+                or not forecast.supports_revision(frozen["code_revision"], config.mode)):
             raise Problem(409, "HOLDOUT_PROTOCOL_MISMATCH", "The request must use the exact frozen inputs and code revision.")
         if is_final and locked["state"] != "frozen":
             raise Problem(409, "HOLDOUT_CONSUMED", "This holdout already reserved its one final run.")
@@ -130,7 +150,8 @@ def queue_run(conn, request, tenant, actor, version, body):
                 if frozen else config.product_ids)
     keys = []
     if fit_calendar:
-        first, last = (final_start, final_end) if frozen else (start, development_end)
+        first = final_start if frozen else start
+        last = final_end if frozen or config.mode == "forecast" else development_end
         keys = exposure.group_keys(products, first, last)
         exposure.lock_groups(conn, tenant, keys)
         if is_final:
@@ -145,7 +166,7 @@ def queue_run(conn, request, tenant, actor, version, body):
         VALUES (%s, %s, %s, %s, %s, 'forecast', %s, %s, %s, %s, %s)
     """, (experiment_id, tenant, version["dataset_id"], version["id"], accepted["job_id"], body.evaluation_scope,
           body.holdout_id, Jsonb({"input": input_data, "mode": config.mode, "bundle": frozen}),
-          forecast.versions()["code_revision"], actor))
+          frozen["code_revision"] if frozen else forecast.versions()["code_revision"], actor))
     if keys:
         provenance = {"version_id": str(version["id"]), "canonical_manifest_sha256": version["manifest_sha256"],
                       "source_sha256": version["manifest"]["source_sha256"],
@@ -170,7 +191,7 @@ def retry_forecast(conn, request, tenant, actor, job):
     if body.evaluation_scope != "final":
         return queue_run(conn, request, tenant, actor, ready_version(conn, tenant, run["version_id"]), body)
     authorize_tenant(conn, request, tenant, roles=("owner",), csrf_token=request.headers.get("X-CSRF-Token"))
-    if job["attempt_count"] >= job["max_attempts"] or run["code_revision"] != forecast.versions()["code_revision"]:
+    if job["attempt_count"] >= job["max_attempts"] or not forecast.supports_revision(run["code_revision"], body.config.mode):
         raise Problem(409, "JOB_NOT_RETRYABLE", "The frozen code or retry budget is unavailable.")
     conn.execute("""
         UPDATE commerce_experiments SET state = 'queued' WHERE tenant_id = %s AND id = %s
@@ -215,7 +236,8 @@ def freeze_holdout(request: Request, tenant_id: UUID, version_id: UUID, body: Ho
             if (forecast.checksum(bundle) != body.selection_manifest_sha256
                     or bundle["final_start"] != body.final_start.isoformat()
                     or bundle["final_end"] != body.final_end.isoformat()
-                    or bundle["code_revision"] != forecast.versions()["code_revision"]):
+                    or bundle["config"]["mode"] != "backtest"
+                    or not forecast.supports_revision(bundle["code_revision"], "backtest")):
                 raise Problem(409, "HOLDOUT_PROTOCOL_MISMATCH", "The dates and code must match the development selection.")
             record = conn.execute("""
                 INSERT INTO commerce_holdouts (tenant_id, dataset_id, version_id, kind, final_start, final_end,
@@ -260,21 +282,13 @@ def get_experiment(request: Request, tenant_id: UUID, experiment_id: UUID):
 
 @router.get("/experiments/{experiment_id}/predictions", response_model=PredictionPage, operation_id="getPredictions")
 def get_predictions(request: Request, tenant_id: UUID, experiment_id: UUID, limit: Limit = 25,
-                    cursor: Annotated[str | None, Query(pattern=r"^[0-9]{1,4}\.[a-f0-9]{64}$")] = None):
+                    cursor: PredictionCursor = None):
     with request.app.state.connect() as conn:
         authorize_tenant(conn, request, tenant_id)
         run = get_run(conn, tenant_id, experiment_id)
     if run["state"] != "ready":
         raise Problem(409, "PREDICTIONS_NOT_READY", "This experiment has no completed predictions.")
-    token = cookie_token(request, SESSION_COOKIE)
     scope = [str(tenant_id), str(experiment_id), run["result"]["predictions_sha256"]]
-    offset = 0
-    if cursor:
-        position, signature = cursor.split(".")
-        offset = int(position)
-        if not hmac.compare_digest(signature, cursor_key(token, scope, offset)):
-            raise Problem(422, "INVALID_PREDICTION_CURSOR", "Start again from the first prediction page.")
     rows = verified_report(request.app.state.storage, run)["points"]
-    next_offset = offset + limit
-    return {"experiment_id": experiment_id, "items": rows[offset:next_offset],
-            "next_cursor": f"{next_offset}.{cursor_key(token, scope, next_offset)}" if next_offset < len(rows) else None}
+    items, next_cursor = prediction_slice(request, scope, rows, cursor, limit)
+    return {"experiment_id": experiment_id, "items": items, "next_cursor": next_cursor}

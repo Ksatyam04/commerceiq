@@ -16,7 +16,9 @@ C05 adds sales exploration for the current or an earlier publication. Eight KPI 
 
 C06 adds decision scenarios and tasks to the dataset overview. Owners and editors can save assumptions, observations and limitations against the selected published snapshot, assign tasks to active workspace members and record outcomes. Viewers can read saved decisions and return to the pinned overview. PostgreSQL stores each record with its revision and rejects stale edits. If a selected member is deactivated, the picker refreshes and keeps the task draft available for correction. Apply migration 004 to enable the workflow. [C06 runbook](docs/runbooks/local.md#c06-decision-scenarios-and-tasks)
 
-C07 adds API-backed forecasting on immutable published snapshots. The worker compares seven-day seasonal naive and trailing mean at three development cutoffs. It reports short and unknown-day histories as ineligible. An owner reviews and freezes the development selection before reserving one locked historical evaluation. Analytics and source-row inspections record the dates the selected snapshot could expose, so older snapshots can be explored before evaluating later observations. Actuals and predictions are saved in a private, checksum-verified artifact. Apply migration 005 for the forecasting API and worker. The browser forecast interface and forward projection belong to C08. [C07 runbook](docs/runbooks/local.md#c07-baseline-forecasting)
+C07 adds API-backed forecasting on immutable published snapshots. The worker compares seven-day seasonal naive and trailing mean at three development cutoffs. It reports short and unknown-day histories as ineligible. An owner reviews and freezes the development selection before reserving one locked historical evaluation. Analytics and source-row inspections record the dates the selected snapshot could expose, so older snapshots can be explored before evaluating later observations. Actuals and predictions are saved in a private, checksum-verified artifact. Apply migration 005 for the forecasting API and worker. [C07 runbook](docs/runbooks/local.md#c07-baseline-forecasting)
+
+C08 adds a **Forecasts** screen that pins the published version and selected run in the URL. Owners and editors can queue a development backtest or an exploratory seven-day forward projection of daily positive sold units. Workspace members can follow worker status and inspect eligibility reasons, historical errors and paginated predictions. The report keeps the last known job status visible and retries automatically after a temporary connection or server error. Owners and editors can save a percentage adjustment against the stored projection and assign a follow-up task from the scenario. The comparison is a planning assumption. Its forecast errors come from the historical development windows. [C08 runbook](docs/runbooks/local.md#c08-forecast-workbench-and-scenario-comparison)
 
 C09 adds reusable dataset settings and net sales components. Its local fixture page exercises loading, empty results, validation, conflict recovery, disconnection and access denial. The net sales chart has a keyboard-accessible sortable table with exact signed values. These component fixtures use synthetic, in-memory responses and are excluded from the production bundle.
 
@@ -36,6 +38,7 @@ python -m unittest discover -s backend/tests -v
 - [C05 verification](reports/verification/c05.md)
 - [C06 verification](reports/verification/c06.md)
 - [C07 verification](reports/verification/c07.md)
+- [C08 verification](reports/verification/c08.md)
 - [C09 local frontend checks](docs/runbooks/local.md#c09-frontend-component-checks)
 - [C09 verification](reports/verification/c09.md)
 - [Product specification](SPEC.md)

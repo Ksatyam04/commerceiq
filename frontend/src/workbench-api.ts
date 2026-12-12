@@ -17,7 +17,8 @@ export type Version = { id: string; dataset_id: string; state: string; job_id: s
 export type VersionDetail = Version & { blocking_findings: number; pending_warnings: number; was_published: boolean;
   reconciliation: { sale_rows: number; return_rows: number; raw_signed_amount: string; accepted_sales_amount: string;
     accepted_returns_amount: string; excluded_parseable_amount: string } | null;
-  coverage: { complete_from: string; complete_to: string; missing_day_policy: string; unknown_dates: string[] } };
+  coverage: { complete_from: string; complete_to: string; missing_day_policy: 'unknown' | 'observed_zero';
+    unknown_dates: string[]; assertion: string } };
 export type Finding = { id: string; severity: 'warning' | 'error' | 'info'; rule_code: string; message: string;
   affected_rows: number; affected_days: number | null; parseable_amount: string | null; acknowledged: boolean;
   review: { reason: string; reviewed_at: string } | null;
@@ -82,3 +83,10 @@ export function errorText(error: unknown) {
 
 export const api = (tenant: string) => `/api/v1/tenants/${tenant}`;
 export const scope = (tenant: string) => `/t/${tenant}`;
+
+export function forecastLink(tenant: string, dataset: string, version?: string, run?: string) {
+  const params = new URLSearchParams();
+  if (version) params.set('version', version);
+  if (run) params.set('run', run);
+  return `${scope(tenant)}/datasets/${dataset}/forecasts${params.size ? `?${params}` : ''}`;
+}

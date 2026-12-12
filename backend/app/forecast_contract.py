@@ -96,7 +96,7 @@ class ForecastPoint(Output):
     date: date
     cutoff: date
     method: str
-    actual_units: str
+    actual_units: str | None
     predicted_units: str
     horizon_step: int
 

@@ -75,7 +75,23 @@ function ownedSyntheticCsv(count) {
   return Buffer.from(records.join('\n') + '\n');
 }
 
-test('Native upload, recovery, publication, analytics and decisions', { timeout: 300000 }, async (t) => {
+async function forecastViewports(page, name, section) {
+  for (const [width, height] of [[1440, 900], [1920, 1080], [768, 1024], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    for (const table of await page.getByRole('region', { name: /Baseline error summary|Scenario projection/ }).all()) {
+      assert.equal(await table.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    }
+    if (process.env.C08_CAPTURE === '1') {
+      const folder = resolve('test-results/c08');
+      await mkdir(folder, { recursive: true });
+      await section.evaluate(node => node.scrollIntoView({ block: 'start' }));
+      await page.screenshot({ path: resolve(folder, `${name}-${width}.png`) });
+    }
+  }
+}
+
+test('Native upload, recovery, publication, analytics, forecasts and decisions', { timeout: 300000 }, async (t) => {
   let apiProc, worker, browser;
   t.after(async () => {
     await browser?.close();
@@ -311,11 +327,13 @@ test('Native upload, recovery, publication, analytics and decisions', { timeout:
     multipart: { encoding: 'utf-8-sig', file: { name: 'fresh-snapshot.csv', mimeType: 'text/csv', buffer: nextFile } },
   }), 202);
   await waitFor(async () => (await ok(await api.get(`${prefix}/uploads/${next.resource_id}`))).status === 'profiled');
+  const retailMapping = {
+    ...Object.fromEntries(['sheet_name', 'parse_options', 'semantic_rules'].map(key => [key, revisions[1][key]])),
+    field_map: { invoice_id: 'Ticket', product_id: 'Item', event_local: 'Date', quantity: 'Units', unit_price: 'Price',
+      customer_id: 'Buyer', country: 'Country' },
+  };
   const mapped = await ok(await api.post(`${prefix}/uploads/${next.resource_id}/mappings`, {
-    headers: await headers(api, origin),
-    data: { ...Object.fromEntries(['sheet_name', 'parse_options', 'semantic_rules'].map(k => [k, revisions[1][k]])),
-      field_map: { invoice_id: 'Ticket', product_id: 'Item', event_local: 'Date', quantity: 'Units', unit_price: 'Price',
-        customer_id: 'Buyer', country: 'Country' } },
+    headers: await headers(api, origin), data: retailMapping,
   }), 201);
   const replacement = await ok(await api.post(`${datasetPath}/versions`, { headers: await headers(api, origin),
     data: { mapping_ids: [mapped.id], source_mode: 'replacement', base_version_id: null, coverage: {
@@ -538,6 +556,164 @@ test('Native upload, recovery, publication, analytics and decisions', { timeout:
       await page.screenshot({ path: resolve(folder, `decisions-${width}.png`), fullPage: true });
     }
   }
+
+  const forecastUrl = versionId => `${origin}/t/${tenant}/datasets/${dataset}/forecasts?version=${versionId}`;
+  await page.goto(forecastUrl(version));
+  await page.getByLabel('Product IDs').fill('SKU-1');
+  await page.getByRole('button', { name: 'Queue forecast' }).press('Enter');
+  await page.getByRole('heading', { name: 'Eligibility reasons' }).waitFor();
+  await page.getByText(/At least 56 complete days/).waitFor();
+  assert.equal(await page.getByRole('region', { name: 'Versioned predictions' }).count(), 0);
+  await forecastViewports(page, 'ineligible', page.getByRole('heading', { name: 'Development backtest' }));
+
+  const forecastRecords = ['Ticket,Item,Date,Units,Price,Buyer,Country'];
+  for (let index = 0; index < 56; index++) {
+    const day = new Date(Date.UTC(2026, 6, 1 + index)).toISOString().slice(0, 10);
+    forecastRecords.push(`F${index},WEEKLY,${day}T12:00:00,${index % 7 + 1},2.5,B1,US`);
+  }
+  const forecastFile = Buffer.from(forecastRecords.join('\n') + '\n');
+  const forecastUpload = await ok(await api.post(uploadPath, { headers: await headers(api, origin),
+    multipart: { encoding: 'utf-8-sig', file: { name: 'synthetic-weekly.csv', mimeType: 'text/csv', buffer: forecastFile } },
+  }), 202);
+  await waitFor(async () => (await ok(await api.get(`${prefix}/uploads/${forecastUpload.resource_id}`))).status === 'profiled');
+  const forecastMapping = await ok(await api.post(`${prefix}/uploads/${forecastUpload.resource_id}/mappings`, {
+    headers: await headers(api, origin), data: retailMapping,
+  }), 201);
+  const prepared = await ok(await api.post(`${datasetPath}/versions`, { headers: await headers(api, origin), data: {
+    mapping_ids: [forecastMapping.id], source_mode: 'replacement', base_version_id: null,
+    coverage: { complete_from: '2026-07-01', complete_to: '2026-08-25', missing_day_policy: 'unknown', unknown_dates: [],
+      assertion: 'All 56 synthetic source-local dates are observed.' },
+  } }), 202);
+  const forecastVersion = prepared.resource_id;
+  await waitFor(async () => (await ok(await api.get(`${prefix}/jobs/${prepared.job_id}`))).status === 'succeeded');
+  await page.goto(reviewUrl(forecastVersion));
+  const forecastWarnings = (await ok(await api.get(`${prefix}/versions/${forecastVersion}/findings?severity=warning`))).items;
+  for (const warning of forecastWarnings) {
+    const field = page.getByLabel(`Reason for acknowledging ${warning.rule_code.replaceAll('_', ' ')}`, { exact: true });
+    await field.fill('Reviewed this warning in the synthetic forecasting fixture.');
+    await field.locator('..').locator('..').getByRole('button', { name: 'Acknowledge warning' }).click();
+    await field.waitFor({ state: 'detached' });
+  }
+  await page.getByLabel('Publication reason').fill('Publish the complete synthetic forecasting calendar.');
+  await page.getByRole('button', { name: 'Publish version' }).click();
+  await page.getByText('Version published at revision 5.').waitFor();
+  await page.goto(`${origin}/t/${tenant}/datasets/${dataset}/overview?version=${forecastVersion}`);
+  await page.getByRole('link', { name: 'Forecasts', exact: true }).click();
+  assert.equal(page.url(), forecastUrl(forecastVersion));
+  await page.goto(`${origin}/t/${tenant}/datasets/${dataset}/forecasts`);
+  await page.waitForURL(forecastUrl(forecastVersion));
+
+  await stop(worker);
+  worker = undefined;
+  const eventsUrl = `${origin}${prefix}/events`;
+  await page.route(eventsUrl, route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.getByLabel('Product IDs').fill('WEEKLY\nUNKNOWN-SKU');
+  await page.getByLabel('Country (optional)').fill('US');
+  await page.getByRole('button', { name: 'Queue forecast' }).press('Enter');
+  await page.getByText('Waiting for worker', { exact: true }).waitFor();
+  await page.getByText('Polling every 5 seconds', { exact: true }).waitFor();
+  await page.getByText('Live updates', { exact: true }).waitFor();
+  const backtestUrl = page.url();
+  assert.match(new URL(backtestUrl).searchParams.get('run'), /^[a-f0-9-]{36}$/);
+  await page.reload();
+  assert.equal(page.url(), backtestUrl);
+  await page.getByText('Waiting for worker', { exact: true }).waitFor();
+  await page.getByText('Live updates', { exact: true }).waitFor();
+  const reportPath = `${prefix}/experiments/${new URL(backtestUrl).searchParams.get('run')}`;
+  const backtest = await ok(await api.get(reportPath));
+  const jobUrl = `${origin}${prefix}/jobs/${backtest.job_id}`;
+  const reportUrl = `${origin}${reportPath}`;
+  let allowCompletedRead = false;
+  await page.route(jobUrl, async route => {
+    const response = await route.fetch();
+    if ((await response.json()).status === 'succeeded' && !allowCompletedRead) {
+      await route.fulfill({ status: 503, json: { detail: 'Synthetic job status interruption.' } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
+  let interruptedReport = false;
+  await page.route(reportUrl, async route => {
+    const response = await route.fetch();
+    if ((await response.json()).state === 'ready' && !interruptedReport) {
+      interruptedReport = true;
+      await route.fulfill({ status: 503, json: { detail: 'Synthetic forecast report interruption.' } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
+  worker = start('worker');
+  await page.getByText('Synthetic job status interruption.').waitFor();
+  await page.getByText('Polling every 5 seconds', { exact: true }).waitFor();
+  allowCompletedRead = true;
+  await page.getByText('Synthetic forecast report interruption.').waitFor();
+  await page.getByText('Retrying the forecast report in 5 seconds.').waitFor();
+  await page.locator('#forecast-report').getByText('Complete', { exact: true }).waitFor();
+  const historyPoints = page.getByRole('region', { name: 'Versioned predictions' });
+  await historyPoints.getByRole('row', { name: 'WEEKLY 2026-07-29 2026-07-28 1 7-day seasonal naive 1 1' }).waitFor();
+  await page.unroute(jobUrl);
+  await page.unroute(reportUrl);
+  const metrics = page.getByRole('region', { name: 'Baseline error summary' });
+  await metrics.getByRole('row', { name: '7-day seasonal naive WAPE 0% 21' }).waitFor();
+  await metrics.getByRole('row', { name: 'Trailing 7-day mean WAPE 42.8571% 21' }).waitFor();
+  await page.getByText('Excluded for insufficient early activity · UNKNOWN-SKU').waitFor();
+  await page.getByRole('button', { name: 'Next page' }).click();
+  await page.getByRole('button', { name: 'First page' }).waitFor();
+  assert.equal(await historyPoints.getByRole('row').count(), 18);
+  await forecastViewports(page, 'backtest', page.getByRole('heading', { name: 'Development errors' }));
+
+  await page.getByLabel('Run type').selectOption('forecast');
+  await page.getByText(/Queueing records exposure through 2026-08-25/).waitFor();
+  await page.getByLabel('Product IDs').fill('WEEKLY');
+  await page.getByRole('button', { name: 'Queue forecast' }).click();
+  await page.getByRole('heading', { name: 'Future predictions' }).waitFor();
+  await historyPoints.getByRole('row', { name: 'WEEKLY 2026-08-26 2026-08-25 1 7-day seasonal naive 1' }).waitFor();
+  assert.equal(await historyPoints.getByRole('columnheader', { name: 'Actual units' }).count(), 0);
+  const runId = new URL(page.url()).searchParams.get('run');
+  await page.getByText('Run provenance', { exact: true }).click();
+  await page.getByText(forecastVersion, { exact: true }).waitFor();
+  await page.getByLabel('Scenario title').fill('Compare summer planning quantities');
+  await page.getByLabel('Assumptions').fill('Apply a uniform adjustment for planning review.');
+  await page.getByLabel('Adjustment (%)').fill('12.5');
+  await page.getByRole('button', { name: 'Save comparison' }).press('Enter');
+  const comparison = page.getByRole('region', { name: 'Scenario projection' });
+  await comparison.getByRole('row', { name: 'WEEKLY 2026-08-26 1 1.125 0.125' }).waitFor();
+  await page.getByText(/Saved adjustment 12\.5%.*does not estimate a causal effect/).waitFor();
+  const forecastTask = page.getByRole('listitem').filter({ hasText: 'Check summer planning assumptions' });
+  await page.getByLabel('Task title').fill('Check summer planning assumptions');
+  await page.getByLabel('Assignee').selectOption(me.user.id);
+  await page.getByRole('button', { name: 'Create task' }).press('Enter');
+  await forecastTask.getByText('Assignee You').waitFor();
+  await page.reload();
+  await forecastTask.getByText('Assignee You').waitFor();
+  const savedPath = `${prefix}/scenarios/${new URL(page.url()).pathname.split('/').at(-1)}`;
+  const saved = await ok(await api.get(savedPath));
+  assert.equal(saved.version_id, forecastVersion);
+  assert.equal(saved.experiment_id, runId);
+  assert.equal(Number(saved.adjustment_pct), 12.5);
+  const storedTasks = await ok(await api.get(`${savedPath}/tasks`));
+  assert.equal(storedTasks.items.length, 1);
+  assert.equal(storedTasks.items[0].scenario_id, saved.id);
+  assert.equal(storedTasks.items[0].assignee_id, me.user.id);
+  await comparison.getByRole('row', { name: 'WEEKLY 2026-08-26 1 1.125 0.125' }).waitFor();
+  await forecastViewports(page, 'comparison', page.getByRole('heading', { name: 'Assumption-based comparison' }));
+  await viewer.route(`${origin}${savedPath}/projection`, async route => {
+    await ok(await api.patch(savedPath, { headers: await headers(api, origin),
+      data: { expected_revision: saved.revision, adjustment_pct: 25 } }));
+    await route.continue();
+  }, { times: 1 });
+  await viewer.goto(page.url());
+  const staleComparison = viewer.getByRole('alert').filter({ hasText: 'Load the latest scenario to view its comparison.' });
+  await staleComparison.getByRole('button', { name: 'Try again' }).click();
+  await viewer.getByRole('region', { name: 'Scenario projection' })
+    .getByRole('row', { name: 'WEEKLY 2026-08-26 1 1.25 0.25' }).waitFor();
+  assert.equal(await viewer.getByRole('button', { name: 'Save scenario' }).count(), 0);
+  await viewer.getByRole('link', { name: 'Linked forecast experiment' }).click();
+  await viewer.getByRole('heading', { name: 'Future predictions' }).waitFor();
+  assert.equal(new URL(viewer.url()).searchParams.get('run'), runId);
+  assert.equal(await viewer.getByRole('button', { name: 'Queue forecast' }).count(), 0);
+  assert.equal(await viewer.getByRole('button', { name: 'Save comparison' }).count(), 0);
+  console.log(`Verified a persisted C08 job across reload, eligibility reasons, versioned errors and predictions, and an assigned comparison task. Synthetic fixture SHA-256 ${createHash('sha256').update(forecastFile).digest('hex')}.`);
   assert.deepEqual(browserErrors, []);
   console.log(`Native PostgreSQL / Chrome ${browser.version()} reconciled ${count} rows with exact decimals. Reload recovered persisted build stage and the new worker finished attempt 2.`);
   console.log('Reviewed warnings, published two snapshots, explicitly resubmitted after a revision conflict, then rolled back at revision 4.');

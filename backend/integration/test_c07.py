@@ -10,14 +10,15 @@ from hashlib import sha256
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from psycopg import errors
 
 from backend.app.db import ROOT, Settings, forecasting_ready
-from backend.app.forecast import METHODS, predict
+from backend.app.forecast import METHODS, PREVIOUS_BACKTEST_REVISION, predict, versions
 from backend.app.import_worker import Worker, scoped
-from backend.app.migrations import FORECASTING, apply_forecasting, checksum
+from backend.app.migrations import FORECASTING, apply_decisions, apply_forecasting, checksum
 from backend.integration import test_c04 as publication
 from backend.integration.c03_runtime import connect_fixture
 
@@ -56,6 +57,7 @@ class NativeForecasting(publication.PublicationFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        apply_decisions(cls.configuration, cls.schema)
         apply_forecasting(cls.configuration, cls.schema)
         apply_forecasting(cls.configuration, cls.schema)
 
@@ -157,8 +159,10 @@ class NativeForecasting(publication.PublicationFixture):
         self.accepted(self.owner.get(old_path + "/analytics"), 200)
         self.accepted(self.owner.get(old_path + "/rows"), 200)
         version = self.snapshot(series(), revision=1)
-        queued = self.accepted(self.submit(version), 202)
-        dev = self.complete(queued)
+        previous = {**versions(), "code_revision": PREVIOUS_BACKTEST_REVISION}
+        with patch("backend.app.forecast.versions", return_value=previous):
+            dev = self.development(version)
+        self.assertEqual(dev["code_revision"], PREVIOUS_BACKTEST_REVISION)
         points = self.verified_points(dev)
         self.assertEqual(len(points), 42)
         self.assertEqual({p["cutoff"] for p in points}, {day(i) for i in (27, 34, 41)})
@@ -296,3 +300,66 @@ class NativeForecasting(publication.PublicationFixture):
         body = self.body(evaluation_scope="final", holdout_id=holdout["id"],
                          external_exposure={"status": "none_declared", "notes": ""})
         self.denied(self.submit(version, body), 409, "HOLDOUT_EXPOSED")
+
+    def test_forward_projection_comparison_and_authorization(self):
+        version = self.snapshot(series(final_boost=10))
+        historical = self.development(version)
+        holdout = self.accepted(self.freeze(version, historical), 201)
+        projection = self.body(evaluation_scope="exploratory")
+        projection["config"]["mode"] = "forecast"
+        self.denied(self.submit(version, {**projection, "holdout_id": holdout["id"]}), 422, "INVALID_FORECAST_PROTOCOL")
+        editor, editor_user, _ = self.account()
+        viewer, viewer_user, _ = self.account()
+        stranger, _, _ = self.account()
+        self.add_member(self.owner, self.tenant_id, editor_user, "editor")
+        self.add_member(self.owner, self.tenant_id, viewer_user, "viewer")
+        self.denied(self.submit(version, projection, client=viewer), 403, "ROLE_FORBIDDEN")
+        queued = self.accepted(self.submit(version, projection, client=editor), 202)
+        report = self.complete(queued, separate_worker=True)
+        self.assertEqual(report["metrics"], historical["metrics"])
+        self.assertIsNone(report["selection_manifest_sha256"])
+        pred_path = self.run_path(report["id"]) + "/predictions"
+        points = self.accepted(viewer.get(pred_path), 200)["items"]
+        self.assertEqual([point["date"] for point in points], [day(i) for i in range(56, 63)])
+        self.assertEqual({(point["actual_units"], point["cutoff"], point["product_id"]) for point in points},
+                         {(None, day(55), "P")})
+        self.assertEqual([Decimal(point["predicted_units"]) for point in points], list(range(11, 18)))
+
+        final = self.body(evaluation_scope="final", holdout_id=holdout["id"],
+                          external_exposure={"status": "none_declared", "notes": ""})
+        self.denied(self.submit(version, final), 409, "HOLDOUT_EXPOSED")
+        holdout_path = f"{self.prefix}/holdouts/{holdout['id']}"
+        self.assertEqual(self.accepted(self.owner.get(holdout_path), 200)["state"], "frozen")
+
+        scenarios = self.dataset_path + "/scenarios"
+        payload = {"version_id": version, "experiment_id": report["id"], "title": "Compare synthetic quantities",
+                   "assumptions": "Apply a uniform planning adjustment.", "observations": "",
+                   "limitations": "Inventory is unknown.", "adjustment_pct": 12.375}
+        self.denied(self.post(viewer, scenarios, payload), 403, "ROLE_FORBIDDEN")
+        self.denied(editor.post(scenarios, json=payload, headers={"Origin": publication.ORIGIN,
+                    "Idempotency-Key": uuid4().hex}), 403, "CSRF_INVALID")
+        self.denied(self.post(editor, scenarios, {**payload, "experiment_id": historical["id"]}), 422, "FORECAST_REQUIRED")
+        key = uuid4().hex
+        scenario = self.accepted(self.post(editor, scenarios, payload, key=key), 201)
+        self.assertEqual(self.accepted(self.post(editor, scenarios, payload, key=key), 201), scenario)
+        path = f"{self.prefix}/scenarios/{scenario['id']}"
+        comparison = path + "/projection"
+        self.denied(stranger.get(comparison), 404, "NOT_FOUND")
+        first = self.accepted(viewer.get(comparison, params={"limit": 1}), 200)
+        self.assertEqual((first["version_id"], first["experiment_id"], first["revision"]), (version, report["id"], 0))
+        self.assertIn("Assumption-based comparison", first["assumption"])
+        point, = first["points"]
+        self.assertEqual([Decimal(point[key]) for key in ("baseline_units", "adjusted_units", "difference_units")],
+                         [Decimal("11"), Decimal("12.36125"), Decimal("1.36125")])
+        second = self.accepted(viewer.get(comparison, params={"cursor": first["next_cursor"]}), 200)
+        self.assertEqual(len(second["points"]), 6)
+        self.accepted(editor.patch(path, headers=self.headers(editor), json={"expected_revision": 0, "adjustment_pct": -100}), 200)
+        self.denied(viewer.get(comparison, params={"cursor": first["next_cursor"]}), 422, "INVALID_PREDICTION_CURSOR")
+        revised = self.accepted(viewer.get(comparison), 200)
+        self.assertEqual(revised["revision"], 1)
+        self.assertEqual({Decimal(point["adjusted_units"]) for point in revised["points"]}, {Decimal(0)})
+        task = self.accepted(self.post(editor, path + "/tasks", {"title": "Check the planning inputs", "due_date": None,
+                             "assignee_id": editor_user["id"]}), 201)
+        self.assertEqual(self.accepted(viewer.get(path + "/tasks"), 200)["items"], [task])
+        self.prediction_artifact(report).write_bytes(b"{}\n")
+        self.denied(viewer.get(comparison), 503, "FORECAST_ARTIFACT_UNAVAILABLE")

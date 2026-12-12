@@ -1,11 +1,14 @@
 """Tenant-scoped scenario and task commands over PostgreSQL metadata."""
 
+from decimal import Decimal, localcontext
 from uuid import UUID
 
 from fastapi import APIRouter, Request
 from psycopg import errors, sql
 
-from .decision_contract import Scenario, ScenarioCreate, ScenarioPage, ScenarioPatch, Task, TaskCreate, TaskPage, TaskPatch
+from .decision_contract import (Scenario, ScenarioCreate, ScenarioPage, ScenarioPatch, ScenarioProjection,
+                                Task, TaskCreate, TaskPage, TaskPatch)
+from .forecast_routes import PredictionCursor, get_run, prediction_slice, verified_report
 from .http_contract import CsrfHeader, IdempotencyKey, Limit, Problem, not_found, page
 from .tenants import TENANT_PATH, WRITE_ROLES, audit, authorize_tenant, idempotent
 
@@ -116,6 +119,37 @@ def get_scenario(request: Request, tenant_id: UUID, scenario_id: UUID):
     with request.app.state.connect() as conn:
         authorize_tenant(conn, request, tenant_id)
         return scenario_row(conn, tenant_id, scenario_id)
+
+
+@router.get(SCENARIO + "/projection", response_model=ScenarioProjection, operation_id="getScenarioProjection")
+def get_scenario_projection(request: Request, tenant_id: UUID, scenario_id: UUID, limit: Limit = 25,
+                            cursor: PredictionCursor = None):
+    with request.app.state.connect() as conn:
+        authorize_tenant(conn, request, tenant_id)
+        scenario = scenario_row(conn, tenant_id, scenario_id)
+        if scenario["adjustment_pct"] is None:
+            raise Problem(409, "PROJECTION_NOT_AVAILABLE", "This scenario has no saved forecast adjustment.")
+        experiment_id = scenario["experiment_id"]
+        validate_experiment(conn, tenant_id, scenario["dataset_id"], scenario["version_id"], experiment_id,
+                            scenario["adjustment_pct"])
+        run = get_run(conn, tenant_id, experiment_id)
+    points = verified_report(request.app.state.storage, run)["points"]
+    scope = [str(tenant_id), str(scenario_id), scenario["revision"], run["result"]["predictions_sha256"]]
+    items, next_cursor = prediction_slice(request, scope, points, cursor, limit)
+    comparison = []
+    pct = scenario["adjustment_pct"]
+    with localcontext() as ctx:
+        ctx.prec = 60
+        multiplier = 1 + Decimal(pct) / 100
+        for point in items:
+            baseline = Decimal(point["predicted_units"])
+            adjusted = baseline * multiplier
+            comparison.append({"product_id": point["product_id"], "date": point["date"],
+                               "baseline_units": format(baseline, "f"), "adjusted_units": format(adjusted, "f"),
+                               "difference_units": format(adjusted - baseline, "f")})
+    return {"scenario_id": scenario_id, "revision": scenario["revision"], "version_id": scenario["version_id"],
+            "experiment_id": experiment_id, "assumption": f"Assumption-based comparison. {pct}% adjustment.",
+            "points": comparison, "next_cursor": next_cursor}
 
 
 @router.patch(SCENARIO, response_model=Scenario, operation_id="patchScenario")

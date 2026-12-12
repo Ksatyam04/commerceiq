@@ -83,9 +83,10 @@ def run_forecast(worker, job, checkpoint):
         if run["evaluation_scope"] == "final":
             check_final_reservation(conn, job, run)
         version = find_version(conn, tenant, run["version_id"])
-    if version["state"] != "ready" or run["code_revision"] != forecast.versions()["code_revision"]:
-        raise SourceError("forecast_revision_unavailable")
     config = ForecastConfig.model_validate(run["config"]["input"]["config"])
+    if version["state"] != "ready" or not forecast.supports_revision(run["code_revision"], config.mode):
+        raise SourceError("forecast_revision_unavailable")
+    projection = config.mode == "forecast"
     frozen = run["config"].get("bundle")
     checkpoint("checking_observation_calendar")
     try:
@@ -110,6 +111,8 @@ def run_forecast(worker, job, checkpoint):
         warnings.append("Locked historical evaluation. Business-source aliases and external label access are unverified."
                         if run["evaluation_scope"] == "final" else
                         "Exploratory scoring of frozen dates. These scores carry no independent final claim.")
+    if projection:
+        warnings.append("Errors describe historical development windows. Future dates have no observed values.")
     outcome = {"eligibility_reasons": reasons, "missing_dates": missing, "warnings": warnings,
                "included_products": products, "excluded_products": excluded}
     if reasons:
@@ -121,7 +124,8 @@ def run_forecast(worker, job, checkpoint):
     rows = forecast.points(actuals, products, [development_end] if frozen else config.development_cutoffs)
     metrics, diagnostics, selection = forecast.score(rows)
     bundle = frozen or {
-        **forecast.versions(), "version_id": str(version["id"]), "canonical_manifest_sha256": version["manifest_sha256"],
+        **forecast.versions(), "code_revision": run["code_revision"],
+        "version_id": str(version["id"]), "canonical_manifest_sha256": version["manifest_sha256"],
         "pipeline_version": version["pipeline_version"], "metric_version": version["metric_version"],
         "source_sha256": version["manifest"]["source_sha256"], "source_alias_resolution": "unverified_tenant_date_fence",
         "config": config.model_dump(mode="json"), "earliest_training_units": volumes,
@@ -130,11 +134,17 @@ def run_forecast(worker, job, checkpoint):
         "tie_break": forecast.METHODS[0], "target": "positive_observed_sold_units",
     }
     outcome.update(metrics=metrics, selected_method=bundle["selected_method"],
-                   selection_manifest_sha256=forecast.checksum(bundle))
+                   selection_manifest_sha256=None if projection else forecast.checksum(bundle))
     artifact = {
         "experiment_id": experiment_id, "bundle": bundle, "input": run["config"]["input"],
         "metrics": metrics, "diagnostics": diagnostics, "points": rows,
     }
+    if projection:
+        del bundle["final_start"], bundle["final_end"]
+        bundle["projection_cutoff"] = final_end.isoformat()
+        artifact["development_points"] = rows
+        rows = forecast.projection_points(actuals, products, final_end, selection)
+        artifact["points"] = rows
     payload = canonical_json(artifact).encode("ascii") + b"\n"
     if len(payload) > MAX_ARTIFACT_BYTES:
         raise SourceError("forecast_artifact_limit")

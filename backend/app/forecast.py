@@ -13,6 +13,8 @@ from .parquet_artifact import canonical_json
 
 METHODS = ("seasonal_naive_7", "trailing_mean_7")
 PROTOCOL = "observed-sales-baselines-v1"
+# C08 leaves C07 backtest inputs, scoring and reservation semantics intact.
+PREVIOUS_BACKTEST_REVISION = "cf2b21181066a6213599d9facefb70fc7839790b838bf2d985371b3a06b0631c"
 WEEK = timedelta(days=7)
 ZERO = Decimal(0)
 DAILY_SQL = (Path(__file__).with_name("sql") / "forecast_daily.sql").read_text(encoding="utf-8")
@@ -31,6 +33,12 @@ def versions():
         "protocol_version": PROTOCOL, "code_revision": checksum(source),
         "dependency_lock_sha256": sha256((ROOT / "backend/requirements.lock").read_bytes()).hexdigest(),
     }
+
+
+def supports_revision(revision, mode):
+    return revision == versions()["code_revision"] or (
+        mode == "backtest" and revision == PREVIOUS_BACKTEST_REVISION
+    )
 
 
 def days(start, end):
@@ -71,7 +79,7 @@ def observations(storage, version, config, *, final=False):
         if reasons:
             return {}, reasons, missing
         query_start = development_end - timedelta(days=6) if final else start
-        rows = conn.execute(DAILY_SQL, [path, query_start, end if final else development_end,
+        rows = conn.execute(DAILY_SQL, [path, query_start, end if final or config.mode == "forecast" else development_end,
                                        config.product_ids, config.country]).fetchall()
     return {(product, day): units for product, day, units in rows}, [], []
 
@@ -113,6 +121,17 @@ def points(actuals, products, cutoffs):
                         "method": method, "actual_units": format(actuals.get((product, day), ZERO), "f"),
                         "predicted_units": format(value, "f"), "horizon_step": step,
                     })
+    return output
+
+
+def projection_points(actuals, products, cutoff, method):
+    output = []
+    for product in products:
+        training = [actuals.get((product, day), ZERO) for day in days(cutoff - timedelta(days=6), cutoff)]
+        for step, value in enumerate(predict(training, 7, method), start=1):
+            output.append({"product_id": product, "date": (cutoff + timedelta(days=step)).isoformat(),
+                           "cutoff": cutoff.isoformat(), "method": method, "actual_units": None,
+                           "predicted_units": format(value, "f"), "horizon_step": step})
     return output
 
 

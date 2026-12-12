@@ -994,15 +994,17 @@ paths:
               $ref: '#/components/schemas/ExperimentCreate'
       description: A final run requires owner role and an unconsumed holdout of this version/kind. Reserve consumption
         atomically before exposing results. Recommendation and learned candidates return feature_not_enabled until
-        advanced scope ships. Forecast mode=forecast is an exploratory projection with no actual future labels or
-        scored accuracy. Final submission requires an external-exposure declaration and an immutable evaluation bundle.
+        advanced scope ships. Forecast mode=forecast requires exploratory scope without a holdout. It selects a
+        baseline on the three scored development windows, then projects seven days after the calendar's last
+        complete date. Its metrics describe the development windows and its future predictions have null actuals.
+        Final submission requires an external-exposure declaration and an immutable evaluation bundle.
         Serialize stable group keys, check commerce_evaluation_exposures across all versions, and atomically create
         the job plus every final reservation. Prior development/inspection/final exposure or known/uncertain external
         selection exposure returns 409; the caller may explicitly request exploratory scope or a genuinely fresh frozen
         subset. Predeclared baselines share the same bundle; only the same job/bundle may resume.
-        C07 serves seven-day baseline backtests with three weekly development cutoffs and the ready version's
-        calendar. Forward projection is scheduled for C08. C07 records a conservative workspace-wide date fence
-        for unverified source aliases. Final results carry a locked historical evaluation warning. An exploratory
+        Both modes use three weekly development cutoffs and the ready version's calendar. Forward projection
+        records exposure through its training cutoff, including the latest observed week. The workspace-wide date
+        fence handles unverified source aliases. Final results carry a locked historical evaluation warning. An exploratory
         request with a holdout ID scores the frozen dates without consuming the holdout.
     get:
       operationId: listExperiments
@@ -1544,7 +1546,7 @@ paths:
       summary: Read exact assumption-based forecast comparison
       description: Requires a ready forecast experiment with mode=forecast and an adjustment_pct. Compute baseline
         × (1 + adjustment_pct / 100) using decimal conversion of stored prediction output; do not retrain or modify
-        the snapshot. Observation-only scenarios return projection_not_available. Results are arithmetic assumptions,
+        the snapshot. Observation-only scenarios return 409 PROJECTION_NOT_AVAILABLE. Results are arithmetic assumptions,
         not estimated causal effects.
       tags:
       - scenarios
@@ -1560,6 +1562,8 @@ paths:
         required: false
         schema:
           type: string
+          pattern: '^[0-9]{1,4}\.[a-f0-9]{64}$'
+        description: Opaque continuation bound to the signed-in session, scenario revision and saved prediction digest.
       - name: limit
         in: query
         required: false

@@ -82,6 +82,24 @@ $env:C05_CAPTURE = '1'
 python -m scripts.project smoke
 ```
 
+## C08 forecast workbench and scenario comparison
+
+From a dataset overview, open **Forecasts** and choose a published snapshot. A direct visit pins the current publication in the URL as soon as it loads. Use exact product IDs from the product breakdown, one per line. An optional country filters the series. A **Development backtest** uses the entered first cutoff and two more cutoffs seven days apart. **Forward projection** uses the latest 56 declared calendar days and projects the following seven dates. A short calendar or an unknown day in the window produces an ineligible report with reasons. The run page resumes from its URL after reload and polls every five seconds when the event stream is unavailable. **Open job details** opens authorized cancellation and retry actions when applicable.
+
+A connection or server error while loading the report leaves the last known job status visible. The workbench retries the report after five seconds. Use **Try again** to retry immediately.
+
+Review baseline MAE, WAPE, signed bias, support and the versioned prediction table. A forward run's error scores come from the historical development windows. The future dates have no actual labels. Forward runs expose the last observed week and may make those dates ineligible for a later independent final evaluation. Use the C07 API and explicit owner review for the one-time locked historical evaluation. The forecast page can display its completed results.
+
+On a ready forward run, save the planning assumption and adjustment percentage. The scenario opens with an immutable forecast link and an exact, revision-specific comparison. If another tab changes the scenario while the comparison is loading, **Try again** loads the current revision. Create a decision task in that scenario and select an active member. The task and comparison reopen after refresh. Owners and editors can write. Viewers can read the saved comparison, report and task.
+
+Run the native checks and browser smoke against the configured PostgreSQL roles. The optional capture flag writes only local synthetic screenshots under the ignored browser results directory.
+
+```powershell
+python -m scripts.project test
+$env:C08_CAPTURE = '1'
+python -m scripts.project smoke
+```
+
 ## C07 baseline forecasting
 
 Use a ready dataset version with a declared source-local observation calendar. The C07 routes use the session cookie plus CSRF and idempotency headers for writes. The [API contract](../../API.yaml) defines the request and response fields.
